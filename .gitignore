@@ -1,0 +1,44 @@
+# C++ builds
+/build*/
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/Makefile
+
+# Local packages
+/dist-windows/
+
+# Local toolchain
+/toolchain/zig/
+
+# Editor / OS
+.vscode/
+.idea/
+*.user
+.DS_Store
+
+# Мусор от локальных сборок
+*.o
+*.obj
+dist-native/
+wt-native/
+wt-bench/
+bt/
+
+# Native build output
+*.exe
+*.pdb
+
+# Локальные настройки PACS и черновики (не публиковать)
+/packaging/pacs-nodes-*.txt
+/pacs-nodes-*.txt
+/observe-pacs*.ps1
+/observe-pacs*.bat
+/patch_*.py
+*.before-*
+
+# Кэш Python и локальные сборки
+__pycache__/
+*.pyc
+/dist/
+/.main-sha

@@ -1,0 +1,101 @@
+<p align="center">
+  <img src="assets/aegleum-logo.png" alt="Aegleum" width="420">
+</p>
+
+<p align="center"><a href="#русский">Русский</a> · <a href="#english">English</a></p>
+
+## Русский
+
+**Aegleum** — нативный кроссплатформенный просмотрщик DICOM, ПЭТ/КТ и ПЭТ/МРТ для Windows и Linux. Работает в отдельном окне, без браузера, .NET и Java.
+
+> Только для исследовательских и учебных целей. Не является медицинским изделием и не предназначено для клинической диагностики.
+
+Лицензия: [GNU GPL v3.0](LICENSE). Сторонние компоненты перечислены в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+### Возможности
+
+- MPR (аксиальная, корональная, сагиттальная плоскости) и косые срезы
+- Фьюжн ПЭТ/КТ и ПЭТ/МРТ с расчётом SUVbw и SUVlbm
+- 3D MIP и 3D VR, 3D-ножницы
+- Straightened CPR
+- Кросс-модальная корегистрация
+- PACS: DICOMWeb, C-FIND, C-MOVE
+- Подключаемые модули анализа (Python)
+
+### Установка
+
+Скачайте базовую сборку (без предустановленных модулей) со страницы [Releases](https://github.com/nadelaevr/aegleum/releases):
+
+- Windows: `aegleum-<версия>-windows-x64.exe`
+- Linux: `aegleum-<версия>-linux-x64.tar.gz` (внутри `install.sh` для установки в меню)
+
+Внешние модули ставятся прямо из интерфейса кнопкой «Установить модуль…» (папка, ZIP или публичный репозиторий GitHub). MR Spectroscopy (`nadelaevr/mrs-analysis`) предлагается по умолчанию и ставится одной кнопкой с GitHub, без увеличения размера программы. Python-окружение `.venv` и зависимости настраиваются автоматически. Язык интерфейса переключается кнопкой EN/RU на панели.
+
+### Сборка из исходников
+
+По умолчанию собирается базовая версия без встроенных модулей:
+
+```bash
+# Linux (нужны libgtk-3-dev и libepoxy-dev)
+./scripts/build-native-linux.sh
+
+# Windows (кросс-сборка через Zig)
+./scripts/build-native-windows.sh
+```
+
+Сборка с локально вшитыми манифестами (киты хранятся вне репозитория): добавьте `--with-modules` (или `-DAEGLEUM_BUNDLE_MODULES=ON` в CMake).
+
+### Документация
+
+- **[Как писать модули](docs/MODULES.md)** — манифест `module.txt`, протокол `--request` / JSONL, минимальный рабочий пример
+- [Установка модулей](docs/modules-install.md)
+- [Формат пакета модуля](docs/module-package.md)
+
+---
+
+## English
+
+**Aegleum** is a native cross-platform DICOM, PET/CT and PET/MRI viewer for Windows and Linux. It runs in its own window, with no browser, .NET or Java required.
+
+> For research and educational use only. Not a certified medical device. Not intended for clinical diagnosis or treatment decisions.
+
+License: [GNU GPL v3.0](LICENSE). Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+### Features
+
+- MPR (axial, coronal, sagittal) and oblique slices
+- PET/CT and PET/MRI fusion with SUVbw and SUVlbm
+- 3D MIP and 3D VR, 3D scissors
+- Straightened CPR
+- Cross-modality co-registration
+- PACS: DICOMWeb, C-FIND, C-MOVE
+- Pluggable analysis modules (Python)
+
+### Installation
+
+Download the base build (no preinstalled modules) from [Releases](https://github.com/nadelaevr/aegleum/releases):
+
+- Windows: `aegleum-<version>-windows-x64.exe`
+- Linux: `aegleum-<version>-linux-x64.tar.gz` (includes `install.sh` for menu integration)
+
+External modules are installed directly from the UI with “Install module…” (folder, ZIP, or a public GitHub repository). MR Spectroscopy (`nadelaevr/mrs-analysis`) is offered by default and installs in one click from GitHub, without increasing the program size. The Python `.venv` and dependencies are set up automatically. The interface language is switched with the EN/RU button on the toolbar.
+
+### Building from source
+
+By default the base version without bundled modules is built:
+
+```bash
+# Linux (requires libgtk-3-dev and libepoxy-dev)
+./scripts/build-native-linux.sh
+
+# Windows (cross-compiled with Zig)
+./scripts/build-native-windows.sh
+```
+
+To build with locally embedded manifests (kits kept outside this repository), add `--with-modules` (or `-DAEGLEUM_BUNDLE_MODULES=ON` in CMake).
+
+### Documentation
+
+- **[Writing modules](docs/MODULES.md)** — `module.txt` manifest, `--request` / JSONL protocol, minimal working example (Russian)
+- [Installing modules](docs/modules-install.md) (Russian)
+- [Module package format](docs/module-package.md) (Russian)

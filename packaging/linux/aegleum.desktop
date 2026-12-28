@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Aegleum
+GenericName=DICOM PET/CT & MRI Viewer
+Comment=Native PET/CT & MRI DICOM viewer with GPU MPR/MIP/VR, fusion and analysis modules
+Exec=aegleum %F
+Icon=aegleum
+Terminal=false
+Categories=Science;MedicalSoftware;Graphics;
+MimeType=application/dicom;application/zip;
+StartupNotify=true
+StartupWMClass=aegleum

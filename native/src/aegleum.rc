@@ -1,0 +1,33 @@
+// Windows application icon and version metadata for Aegleum 1.2.8.
+#include <winver.h>
+
+1 ICON "../../assets/aegleum.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,2,8,0
+ PRODUCTVERSION 1,2,8,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Rostislav Nadelyaev"
+      VALUE "LegalCopyright", "\xA9 2026 Rostislav Nadelyaev"
+      VALUE "FileDescription", "Aegleum — Native PET/CT & MRI DICOM Viewer"
+      VALUE "FileVersion", "1.2.8.0"
+      VALUE "InternalName", "aegleum"
+      VALUE "OriginalFilename", "aegleum.exe"
+      VALUE "ProductName", "Aegleum"
+      VALUE "ProductVersion", "1.2.8"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

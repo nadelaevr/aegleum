@@ -1,0 +1,280 @@
+name: CI
+
+permissions:
+  contents: read
+  pull-requests: write
+  # gh pr comment пишет в issue-комментарии PR: без issues: write отчёт
+  # об упавшем шаге не доходил до PR (шаг падал на 403 уже после проверки).
+  issues: write
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  core-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  core-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        shell: pwsh
+        run: |
+          $output = cmake --build build --config Release 2>&1 | Out-String
+          Set-Content -Path build-output.txt -Value $output
+          Write-Output $output
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      # Логи шагов закрыты для токена с ограниченными правами: вывод упавшей
+      # сборки тоже уходит комментарием в PR.
+      - name: Report failing build to the pull request
+        if: failure() && github.event.pull_request.number != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (-not (Test-Path build-output.txt)) { exit 0 }
+          $body = Get-Content build-output.txt -Raw
+          if ($body.Length -gt 60000) { $body = $body.Substring(0, 60000) }
+          $body = "build on windows failed:" + "`n" + $body
+          gh pr comment ${{ github.event.pull_request.number }} --body $body
+      - name: Test
+        shell: pwsh
+        run: |
+          $output = ctest --test-dir build -C Release --output-on-failure 2>&1 | Out-String
+          Set-Content -Path test-output.txt -Value $output
+          Write-Output $output
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      # Логи шагов закрыты для токена с ограниченными правами, поэтому вывод
+      # упавших тестов кладётся комментарием в PR: так он виден без веб-доступа.
+      - name: Report failing tests to the pull request
+        if: failure() && github.event.pull_request.number != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (-not (Test-Path test-output.txt)) { exit 0 }
+          $body = Get-Content test-output.txt -Raw
+          if ($body.Length -gt 60000) { $body = $body.Substring(0, 60000) }
+          $body = "ctest on windows failed:" + "`n" + $body
+          gh pr comment ${{ github.event.pull_request.number }} --body $body
+      # GPU-пути (MPR, MIP, VR, фьюжн) проверяются на программном
+      # растеризаторе WARP: он поддерживает compute-шейдеры 11_0, поэтому
+      # регрессию в шейдерах видно без видеокарты.
+      #
+      # Отчёт уходит комментарием в PR при любом исходе: логи шагов токену с
+      # ограниченными правами недоступны, иначе причину падения не увидеть.
+      - name: GPU self-test on WARP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.head_ref || github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $log = New-Object System.Collections.Generic.List[string]
+          $failure = $null
+          # При событии push номер PR в github.event пуст, а отчёт всё равно
+          # нужен: находим открытый PR по имени ветки.
+          if (-not $PR_NUMBER -and $env:HEAD_REF) {
+            try {
+              $PR_NUMBER = gh pr list --head $env:HEAD_REF --state open --json number --jq '.[0].number'
+            } catch { }
+          }
+          try {
+            $exe = Get-ChildItem -Path build -Recurse -Filter pet-viewer-native.exe |
+              Select-Object -First 1
+            if (-not $exe) { throw "pet-viewer-native.exe не найден в build" }
+            $log.Add("exe: " + $exe.FullName)
+            $reportPath = Join-Path $exe.DirectoryName "gputest.txt"
+            if (Test-Path $reportPath) { Remove-Item $reportPath -Force }
+            # GUI-приложение: обычный вызов не ждёт завершения, нужен -Wait.
+            $process = Start-Process -FilePath $exe.FullName -Wait -PassThru -WindowStyle Hidden `
+              -ArgumentList @("--gputest", "core\tests\fixtures\series\plain",
+                              "--fuse", "core\tests\fixtures\series\plain")
+            $log.Add("exit: " + $process.ExitCode)
+            if (-not (Test-Path $reportPath)) { throw "нет gputest.txt" }
+            $report = Get-Content $reportPath -Raw
+            $log.Add($report)
+            # Любая проваленная проверка внутри приложения — красный шаг, без
+            # сверки по списку конкретных строк: список приходится обновлять
+            # на каждую новую проверку и он же скрывает причину падения.
+            $failed = ($report -split "`n") | Where-Object { $_ -match "FAILED" }
+            if ($failed) { throw ("проваленные проверки: " + ($failed -join "; ")) }
+            $required = @(
+              "device: ok",
+              "mpr shader: ok",
+              "trace shader: ok",
+              "mpr-axial: 96x96",
+              "mpr-coronal: 96x",
+              "mpr-sagittal: 96x",
+              "mip path: GPU",
+              "vr path: GPU",
+              "fusion display: ok",
+              "mouse window/level: ok",
+              "mouse slice drag: ok",
+              "mouse orbit: ok",
+              "panel surface: ok",
+              "panel button axial: ok",
+              "panel button coronal: ok",
+              "panel button sagittal: ok",
+              "panel button mip: ok",
+              "panel button vr: ok",
+              "panel button stack: ok",
+              "panel button map: ok",
+              "panel button window: ok",
+              "mip slab: ok",
+              "mip slab offset: ok",
+              "vr window: ok",
+              "vr colour map: ok",
+              "wheel mip scroll/thickness/zoom: ok",
+              "wheel vr window/opacity: ok",
+              "fusion mpr coronal: ok",
+              "fusion colour map: ok",
+              "fusion mpr sagittal: ok",
+              "layout four panes: ok",
+              "layout frame cache: ok",
+              "frame cache keeps image: ok",
+              "layout pane selection: ok",
+              "layout pane modes: ok",
+              "pane click keeps mode: ok",
+              "pane click keeps neighbour: ok",
+              "pane click scrolls stack: ok",
+              "pane wheel targets hovered: ok",
+              "layout pane images: ok",
+              "tool ruler: ok",
+              "tool roi: ok",
+              "tool voi: ok",
+              "overlay surface: ok",
+              "tool roi rect: ok",
+              "tool voi box: ok",
+              "tool threshold voi: ok",
+              "threshold contours: ok",
+              "threshold histogram: ok",
+              "threshold adjust repeated: ok",
+              "threshold contour per slice: ok",
+              "threshold click cube: ok",
+              "threshold handle resize: ok",
+              "view switch clears tool: ok",
+              "mip to axial redraw: ok",
+              "histogram roi: ok",
+              "histogram panel: ok",
+              "voi visible in planes: ok",
+              "protocol export: ok",
+              "png export: ok"
+            )
+            $missing = @()
+            foreach ($line in $required) {
+              if ($report -notlike "*$line*") { $missing += $line }
+            }
+            if ($report -notmatch "slice: 96x96, min \S+ max (?!0\b)\d+") {
+              $missing += "непустой срез"
+            }
+            if ($missing.Count -gt 0) { throw ("нет в отчёте: " + ($missing -join ", ")) }
+          } catch {
+            $failure = $_.Exception.Message
+            $log.Add("ERROR: " + $failure)
+          } finally {
+            # gh при Stop-режиме может бросить NativeCommandError и оборвать
+            # finally до публикации отчёта — поэтому весь канал диагностики
+            # в try/catch и через тело PR (оно доступно токену с правами на PR).
+            if ($PR_NUMBER) {
+              try {
+                $body = "GPU self-test on WARP: " + $(if ($failure) { "FAILED - $failure" } else { "ok" }) +
+                  [Environment]::NewLine + [Environment]::NewLine + ($log -join [Environment]::NewLine)
+                if ($body.Length -gt 60000) { $body = $body.Substring(0, 60000) }
+                $body | Out-File -FilePath gputest-comment.txt -Encoding utf8
+                gh pr review $PR_NUMBER --comment --body-file gputest-comment.txt 2>&1 | Out-Host
+              } catch { $log.Add("review failed: " + $_.Exception.Message) }
+            }
+          }
+          if ($failure) {
+            Write-Output ("::error title=WARP gputest::" + $failure)
+            if ($PR_NUMBER) {
+              try {
+                $current = gh pr view $PR_NUMBER --json body --jq .body
+                $marker = "<!-- warp-failure -->"
+                if ($current -notmatch [regex]::Escape($marker)) {
+                  ($current + [Environment]::NewLine + $marker + [Environment]::NewLine +
+                    "WARP gputest failed: " + $failure + [Environment]::NewLine +
+                    "report tail:" + [Environment]::NewLine +
+                    (($log | Select-Object -Last 50) -join [Environment]::NewLine)) |
+                    Out-File -FilePath gputest-body.txt -Encoding utf8
+                  gh pr edit $PR_NUMBER --body-file gputest-body.txt 2>&1 | Out-Host
+                }
+              } catch { }
+            }
+            throw $failure
+          }
+
+
+  native-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Zig
+        run: |
+          url=$(curl -fsSL https://ziglang.org/download/index.json | jq -r '.["0.17.1"]["x86_64-linux"].tarball')
+          curl -fsSL "$url" -o zig.tar.xz
+          tar -xJf zig.tar.xz
+          dir=$(dirname "$(find . -maxdepth 2 -path './zig-*/zig' -type f | head -1)")
+          echo "$PWD/$dir" >> "$GITHUB_PATH"
+          "$PWD/$dir/zig" version
+      - name: Cross-compile native viewer for Windows
+        run: ZIG=zig ./scripts/build-native-windows.sh pet-viewer-native.exe
+      - name: Check the built binary
+        run: file pet-viewer-native.exe
+  linux-viewer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GTK, OpenGL and Xvfb
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libepoxy-dev xvfb
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --target pet-viewer-linux
+      - name: Headless selftest (slice + MPR)
+        run: |
+          ./build/pet-viewer-linux core/tests/fixtures/compressed_jpegls --selftest /tmp/selftest
+          head -c 20 /tmp/selftest-slice.pgm | od -c | head -2
+      - name: Headless selftest (VR)
+        run: |
+          test -s /tmp/selftest-vr.ppm
+          head -c 15 /tmp/selftest-vr.ppm
+      - name: Headless selftest (PET/CT fusion)
+        run: |
+          ./build/pet-viewer-linux core/tests/fixtures/compressed_jpegls \
+            --fuse core/tests/fixtures/compressed_jpegls --selftest /tmp/fusion
+          test -s /tmp/fusion-fusion.ppm
+          head -c 15 /tmp/fusion-fusion.ppm
+      - name: GPU self-test on llvmpipe
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 &
+          sleep 2
+          cd build
+          DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 ../build/pet-viewer-linux \
+            --gputest ../core/tests/fixtures/series/plain \
+            --fuse ../core/tests/fixtures/series/plain
+          test -f gputest.txt
+          if grep -n FAILED gputest.txt; then
+            echo "Linux GPU self-test failed"
+            exit 1
+          fi
+      - name: Run under Xvfb
+        run: |
+          Xvfb :98 -screen 0 800x600x24 &
+          sleep 2
+          DISPLAY=:98 timeout 5s ./build/pet-viewer-linux core/tests/fixtures/compressed_jpegls || true
