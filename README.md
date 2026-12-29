@@ -4,6 +4,29 @@
 
 <p align="center"><a href="#русский">Русский</a> · <a href="#english">English</a></p>
 
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/01-mpr-measurements.png" alt="Multi-phase CT 2x2 MPR and 3D threshold VOI measurements" width="100%">
+      <br><sub>2×2 MPR &amp; 3D VOI measurements</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/02-3d-cinematic-cta.png" alt="GPU progressive 3D Cinematic Rendering on CT angiography" width="100%">
+      <br><sub>3D Cinematic Rendering (GPU)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/03-3d-lungs-airways.png" alt="3D Volume Rendering — Lungs / Airways preset" width="100%">
+      <br><sub>3D Volume Rendering — Lungs / Airways</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/04-3d-mip.png" alt="3D GPU Maximum Intensity Projection" width="100%">
+      <br><sub>3D MIP (GPU)</sub>
+    </td>
+  </tr>
+</table>
+
 ## Русский
 
 **Aegleum** — нативный кроссплатформенный просмотрщик DICOM, ПЭТ/КТ и ПЭТ/МРТ для Windows и Linux. Работает в отдельном окне, без браузера, .NET и Java.
@@ -16,7 +39,7 @@
 
 - MPR (аксиальная, корональная, сагиттальная плоскости) и косые срезы
 - Фьюжн ПЭТ/КТ и ПЭТ/МРТ с расчётом SUVbw и SUVlbm
-- 3D MIP и 3D VR, 3D-ножницы
+- 3D MIP, 3D VR и GPU 3D Cinematic Rendering, 3D-ножницы
 - Straightened CPR
 - Кросс-модальная корегистрация
 - PACS: DICOMWeb, C-FIND, C-MOVE
@@ -65,7 +88,7 @@ License: [GNU GPL v3.0](LICENSE). Third-party components are listed in [THIRD_PA
 
 - MPR (axial, coronal, sagittal) and oblique slices
 - PET/CT and PET/MRI fusion with SUVbw and SUVlbm
-- 3D MIP and 3D VR, 3D scissors
+- 3D MIP, 3D VR, and GPU 3D Cinematic Rendering, 3D scissors
 - Straightened CPR
 - Cross-modality co-registration
 - PACS: DICOMWeb, C-FIND, C-MOVE
