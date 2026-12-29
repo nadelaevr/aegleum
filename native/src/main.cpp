@@ -5904,11 +5904,11 @@ inline void drawCustomVrCube(HDC dc, int left, int top, bool active, bool disabl
   const float brx = cx + rx, bry = cy - ry + h;      // bottom-right
   const float bx = cx, by = cy + h;                  // bottom apex
 
-  const float boost = active ? 1.12f : (disabled ? 0.55f : 1.0f);
+  const float boost = disabled ? 0.45f : 1.0f;
   auto clampC = [&](float v) { return std::clamp(static_cast<int>(v * boost), 0, 255); };
-  const int topR = clampC(82),  topG = clampC(218), topB = clampC(255);
-  const int lftR = clampC(58),  lftG = clampC(138), lftB = clampC(246);
-  const int rgtR = clampC(248), rgtG = clampC(156), rgtB = clampC(48);
+  const int topR = clampC(active ? 130 : 212), topG = clampC(active ? 212 : 220), topB = clampC(active ? 250 : 232);
+  const int lftR = clampC(active ? 74  : 146), lftG = clampC(active ? 164 : 158), lftB = clampC(active ? 216 : 176);
+  const int rgtR = clampC(active ? 46  : 94),  rgtG = clampC(active ? 110 : 106), rgtB = clampC(active ? 154 : 124);
 
   for (int y = 0; y < kPanelIconSize; ++y) {
     for (int x = 0; x < kPanelIconSize; ++x) {
@@ -6076,12 +6076,12 @@ inline void drawDropdownChevron(HDC dc, int tipX, int tipY, COLORREF colour) {
 
 inline void drawCustomFusionIcon(HDC dc, int left, int top, bool active, bool disabled) {
   GdiFlush();
-  const float boost = active ? 1.12f : (disabled ? 0.50f : 1.0f);
+  const float boost = disabled ? 0.45f : 1.0f;
   auto cl = [&](int v) { return std::clamp(static_cast<int>(v * boost), 0, 255); };
-  // Left circle: cool ice-blue, Right circle: soft violet, Overlap: warm amber glow
-  const int c1r = cl(96),  c1g = cl(186), c1b = cl(245);
-  const int c2r = cl(168), c2g = cl(138), c2b = cl(246);
-  const int ovr = cl(242), ovg = cl(188), ovb = cl(86);
+  // Refined monochrome dual-layer rings (ice-cyan highlight when active)
+  const int c1r = cl(active ? 120 : 186), c1g = cl(active ? 204 : 196), c1b = cl(active ? 248 : 212);
+  const int c2r = cl(active ? 82  : 138), c2g = cl(active ? 170 : 150), c2b = cl(active ? 222 : 168);
+  const int ovr = cl(active ? 168 : 226), ovg = cl(active ? 228 : 234), ovb = cl(active ? 255 : 244);
   for (int y = 0; y < kPanelIconSize; ++y) {
     for (int x = 0; x < kPanelIconSize; ++x) {
       int sr = 0, sg = 0, sb = 0, cov = 0;
@@ -6111,11 +6111,11 @@ inline void drawCustomFusionIcon(HDC dc, int left, int top, bool active, bool di
 
 inline void drawCustomModulesIcon(HDC dc, int left, int top, bool active, bool disabled) {
   GdiFlush();
-  const float boost = active ? 1.12f : (disabled ? 0.50f : 1.0f);
+  const float boost = disabled ? 0.45f : 1.0f;
   auto cl = [&](int v) { return std::clamp(static_cast<int>(v * boost), 0, 255); };
-  // 4 modular rounded tiles: 3 neutral silver-slate + top-right soft coral-rose spark tile
-  const int nr = cl(196), ng = cl(206), nb = cl(220);
-  const int ar = cl(238), ag = cl(132), ab = cl(148);
+  // 4 modular rounded tiles: clean monochrome silver-slate + brighter top-right node
+  const int nr = cl(active ? 110 : 176), ng = cl(active ? 196 : 186), nb = cl(active ? 242 : 202);
+  const int ar = cl(active ? 156 : 224), ag = cl(active ? 224 : 232), ab = cl(active ? 255 : 244);
   auto inRoundBox = [](float px, float py, float x0, float y0, float x1, float y1, float r) {
     const float cx = std::clamp(px, x0 + r, x1 - r);
     const float cy = std::clamp(py, y0 + r, y1 - r);
@@ -6354,45 +6354,23 @@ void buildPanel(int width) {
     const bool hovered = !disabled && g_state.panelHover == i;
     const bool pressed = !disabled && g_state.panelPress == i;
 
-    const COLORREF tint = panelActionSemanticTint(button.action);
+    (void)panelActionSemanticTint(button.action);
     COLORREF fill = CLR_INVALID;
     COLORREF ring = CLR_INVALID;
-    // Subtle resting semantic tint (38% blend from neutral silver toward semantic accent)
-    COLORREF icon = disabled
-                        ? ui_tokens::kTextDisabled
-                        : ui_tokens::mixColor(RGB(192, 200, 212), tint, 96);
+    COLORREF icon = disabled ? ui_tokens::kTextDisabled : ui_tokens::kIconResting;
 
     if (pressed) {
       fill = active ? ui_tokens::kAccentPressFill : ui_tokens::kSurfacePress;
       ring = ui_tokens::kAccentBright;
       icon = ui_tokens::kTextPrimary;
     } else if (active) {
-      if (button.action == kActionSync && g_syncMode == 2) {
-        fill = ui_tokens::kEmeraldFill;
-        ring = ui_tokens::kEmeraldRing;
-        icon = ui_tokens::kTintMeasure;
-      } else if (button.action == kActionVr || button.action == kActionMip) {
-        fill = ui_tokens::kAmberFill;
-        ring = ui_tokens::kAmberRing;
-        icon = ui_tokens::kTint3d;
-      } else if (button.action == kActionFusion || button.action == kActionMap ||
-                 button.action == kActionInvert) {
-        fill = ui_tokens::kVioletFill;
-        ring = ui_tokens::kVioletRing;
-        icon = ui_tokens::kTintFusion;
-      } else if (button.action == kActionTools || button.action == kActionAnalyze) {
-        fill = ui_tokens::kRoseFill;
-        ring = ui_tokens::kRoseRing;
-        icon = ui_tokens::kTintModules;
-      } else {
-        fill = ui_tokens::kAccentActiveFill;
-        ring = ui_tokens::kAccent;
-        icon = ui_tokens::kAccentBright;
-      }
+      fill = ui_tokens::kAccentActiveFill;
+      ring = ui_tokens::kAccent;
+      icon = ui_tokens::kIconActive;
     } else if (hovered) {
       fill = ui_tokens::kSurfaceHover;
       ring = ui_tokens::kBorderHover;
-      icon = ui_tokens::mixColor(ui_tokens::kTextPrimary, tint, 115);
+      icon = ui_tokens::kIconHover;
     }
 
     if (fill != CLR_INVALID) {
@@ -10477,15 +10455,27 @@ void snapshotOverlay(std::vector<std::uint32_t>& out) {
   out.assign(bits, bits + count);
 }
 
+struct ChromeSpan {
+  std::size_t start = 0;
+  std::size_t len = 0;
+};
+std::vector<ChromeSpan> g_chromeSpans;
+
 void captureChromeMask() {
   const std::size_t count = overlayPixelCount();
   if (g_chromeBefore.size() != count || g_chromeAfter.size() != count) {
     g_chromeCacheValid = false;
+    g_chromeSpans.clear();
     return;
   }
-  g_chromeMask.assign(count, 0);
-  for (std::size_t i = 0; i < count; ++i) {
-    if (g_chromeBefore[i] != g_chromeAfter[i]) g_chromeMask[i] = 1;
+  g_chromeSpans.clear();
+  std::size_t i = 0;
+  while (i < count) {
+    while (i < count && g_chromeBefore[i] == g_chromeAfter[i]) ++i;
+    if (i >= count) break;
+    const std::size_t s = i;
+    while (i < count && g_chromeBefore[i] != g_chromeAfter[i]) ++i;
+    g_chromeSpans.push_back(ChromeSpan{s, i - s});
   }
   g_chromeCacheValid = true;
 }
@@ -10493,10 +10483,11 @@ void captureChromeMask() {
 void applyChromeMask() {
   GdiFlush();
   const std::size_t count = overlayPixelCount();
-  if (!g_chromeCacheValid || g_chromeMask.size() != count || g_chromeAfter.size() != count) return;
+  if (!g_chromeCacheValid || g_chromeAfter.size() != count) return;
   auto* bits = static_cast<std::uint32_t*>(g_state.overlayBits);
-  for (std::size_t i = 0; i < count; ++i) {
-    if (g_chromeMask[i]) bits[i] = g_chromeAfter[i];
+  const std::uint32_t* src = g_chromeAfter.data();
+  for (const ChromeSpan& sp : g_chromeSpans) {
+    std::memcpy(bits + sp.start, src + sp.start, sp.len * sizeof(std::uint32_t));
   }
 }
 
@@ -10648,10 +10639,16 @@ void drawOverlay(HWND window) {
                          staticSignature == g_overlayStaticSignature &&
                          g_chromeAfter.size() == overlayPixelCount();
   HDC dc = g_state.overlayDc;
-  const COLORREF key = RGB(255, 0, 255);
-  HBRUSH background = CreateSolidBrush(key);
-  FillRect(dc, &rect, background);
-  DeleteObject(background);
+  if (sliceOnly && g_state.overlayBits) {
+    // Fast direct clear of BGRA overlay buffer with chroma key (0xFFFF00FF)
+    // avoids full-screen Cairo software FillRect on every 2D slice scroll tick.
+    std::fill_n(static_cast<std::uint32_t*>(g_state.overlayBits), overlayPixelCount(), 0xFFFF00FFu);
+  } else {
+    const COLORREF key = RGB(255, 0, 255);
+    HBRUSH background = CreateSolidBrush(key);
+    FillRect(dc, &rect, background);
+    DeleteObject(background);
+  }
   HGDIOBJ oldFont = SelectObject(dc, g_state.panelFont ? g_state.panelFont : GetStockObject(DEFAULT_GUI_FONT));
   SetBkMode(dc, TRANSPARENT);
 
@@ -18434,7 +18431,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     POINT top[4] = {{cx, cy - q - hh}, {cx + hw, cy - hh}, {cx, cy + q - hh}, {cx - hw, cy - hh}};
     POINT left[4] = {{cx - hw, cy - hh}, {cx, cy + q - hh}, {cx, cy + q + hh}, {cx - hw, cy + hh}};
     POINT right[4] = {{cx, cy + q - hh}, {cx + hw, cy - hh}, {cx + hw, cy + hh}, {cx, cy + q + hh}};
-    const COLORREF accent = RGB(255, 196, 64);
+    const COLORREF accent = ui_tokens::kAccent;
     auto faceFill = [&](int face) -> COLORREF {
       if (highlight == face) return accent;
       if (!shaded) return CLR_INVALID;
@@ -18484,7 +18481,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     const COLORREF icon = frame(g_vol3d.modeMipRect, 2, x, kBtnW, g_vol3d.mode == 0);
     RECT& r = g_vol3d.modeMipRect;
     const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    const COLORREF ray = (g_vol3d.mode == 0 || g_vol3d.chromePress == 2) ? RGB(255, 236, 150) : RGB(255, 206, 84);
+    const COLORREF ray = icon;
     static const double kDir[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1},
                                       {0.7071, 0.7071}, {-0.7071, 0.7071}, {0.7071, -0.7071}, {-0.7071, -0.7071}};
     for (int i = 0; i < 8; ++i) {
@@ -18494,7 +18491,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
            cx + static_cast<int>(std::lround(kDir[i][0] * outer)),
            cy + static_cast<int>(std::lround(kDir[i][1] * outer)), ray, 2);
     }
-    ellipse(cx - 3, cy - 3, cx + 4, cy + 4, RGB(255, 250, 220), CLR_INVALID);
+    ellipse(cx - 3, cy - 3, cx + 4, cy + 4, g_vol3d.mode == 0 ? ui_tokens::kAccentBright : ui_tokens::kTextPrimary, CLR_INVALID);
     (void)icon;
     x = r.right + 3;
   }
@@ -18511,7 +18508,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     RECT& r = g_vol3d.modeCinRect;
     const int cx = (r.left + r.right) / 2 - 1;
     const int cy = (r.top + r.bottom) / 2 + 1;
-    const COLORREF starCol = (g_vol3d.mode == 3) ? RGB(255, 214, 110) : icon;
+    const COLORREF starCol = icon;
     POINT star[8] = {
         {cx, cy - 8}, {cx + 2, cy - 2}, {cx + 8, cy}, {cx + 2, cy + 2},
         {cx, cy + 8}, {cx - 2, cy + 2}, {cx - 8, cy}, {cx - 2, cy - 2},

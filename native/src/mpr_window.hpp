@@ -213,6 +213,9 @@ struct State {
   bool cprPlaneSet = false;
   POINT hover{};  // последняя позиция мыши без кнопки: резиновая нить и визир
   bool hoverValid = false;
+  RECT dockBounds{};
+  RECT dockBtn[13]{};
+  int dockHover = -1;
   // Криволинейная реконструкция вдоль кривой. Два классических режима:
   // 0 — выпрямленный (Straightened): кривая вертикально по центру кадра;
   // 1 — изогнутый (Projected): кривая проецируется на плоскость Π.
@@ -897,8 +900,8 @@ inline void renderAll(bool fast) {
 inline void layoutRects(int width, int height) {
   g.clientW = width;
   g.clientH = height;
-  const int top = 34;
-  const int bottom = height - 22;
+  const int top = 0;
+  const int bottom = height;
   const int left = 0;
   const int right = width;
   RECT full{left, top, right, bottom};
@@ -2034,7 +2037,7 @@ inline void cprSampleAt(double s, V3& point, V3& tangent, V3& nrm, V3& bin) {
 }
 
 inline RECT cprArea() {
-  RECT area{0, 34, std::max(1, g.clientW), std::max(1, g.clientH - 22)};
+  RECT area{0, 0, std::max(1, g.clientW), std::max(1, g.clientH)};
   return area;
 }
 
@@ -3077,6 +3080,318 @@ inline double cprMaxPan() {
   return std::max(0.0, need - static_cast<double>(ah));
 }
 
+inline bool mprDockHit(int x, int y) {
+  return g.dockBounds.right > g.dockBounds.left &&
+         x >= g.dockBounds.left && x < g.dockBounds.right &&
+         y >= g.dockBounds.top && y < g.dockBounds.bottom;
+}
+
+inline int mprDockHitId(int x, int y) {
+  if (!mprDockHit(x, y)) return -1;
+  for (int i = 0; i < 13; ++i) {
+    const RECT& r = g.dockBtn[i];
+    if (r.right > r.left && x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
+  }
+  return -1;
+}
+
+inline void drawMprDock(HDC mem, const RECT& client) {
+  const int width = static_cast<int>(client.right - client.left);
+  const int height = static_cast<int>(client.bottom - client.top);
+  if (width < 200 || height < 80) {
+    g.dockBounds = RECT{};
+    return;
+  }
+  static HFONT dockFont = CreateFontW(-12, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+  HGDIOBJ oldFont = SelectObject(mem, dockFont);
+  SetBkMode(mem, TRANSPARENT);
+
+  // Minimal floating top-right status pill matching 3D viewport HUD
+  {
+    wchar_t hud[192];
+    if (g.cprVisible) {
+      swprintf(hud, 192, L"CPR %ls · W/L %.0f/%.0f · %.1f мм",
+               g.cprMode == 1 ? L"изогнутый" : L"выпрямленный", g.ww, g.wl, g.cprLengthMm);
+    } else if (g.thickness > 0.2) {
+      swprintf(hud, 192, L"3D MPR · %ls %.1f мм · W/L %.0f/%.0f",
+               g.slabMode == 0 ? L"MIP" : g.slabMode == 1 ? L"MinIP" : L"Avg",
+               g.thickness, g.ww, g.wl);
+    } else {
+      swprintf(hud, 192, L"3D MPR%ls · W/L %.0f/%.0f", g.fusion ? L" · ПЭТ" : L"", g.ww, g.wl);
+    }
+    SIZE sz{};
+    GetTextExtentPoint32W(mem, hud, static_cast<int>(wcslen(hud)), &sz);
+    const int pw = std::min(width - 24, static_cast<int>(sz.cx) + 28);
+    const int ph = 24;
+    const int pr = width - 14;
+    const int pl = pr - pw;
+    const int pt = 10;
+    RECT pill{pl, pt, pr, pt + ph};
+    ui_tokens::drawRoundedBox(mem, pill, 12, ui_tokens::kSurfaceHudPill,
+                              ui_tokens::kBorderSubtle, 1);
+    HBRUSH dotB = CreateSolidBrush(ui_tokens::kAccent);
+    HGDIOBJ ob = SelectObject(mem, dotB);
+    HGDIOBJ op = SelectObject(mem, GetStockObject(NULL_PEN));
+    Ellipse(mem, pl + 9, pt + ph / 2 - 3, pl + 15, pt + ph / 2 + 3);
+    SelectObject(mem, op);
+    SelectObject(mem, ob);
+    DeleteObject(dotB);
+    RECT tr{pl + 20, pt, pr - 8, pt + ph};
+    SetTextColor(mem, ui_tokens::kTextHud);
+    DrawTextW(mem, hud, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+  }
+
+  // Centered floating bottom pill dock matching 3D mode
+  constexpr int kBtnW = 30;
+  constexpr int kBtnH = 28;
+  constexpr int kSlabW = 54;
+  constexpr int kDockH = 40;
+  constexpr int kPadX = 12;
+  // 5 nav + div + slab + 2 view + div + 3 tools + div + 2 utility
+  const int contentW =
+      (5 * kBtnW + 4 * 3) + 9 +
+      (kSlabW + 3 + 2 * kBtnW + 3) + 9 +
+      (3 * kBtnW + 2 * 3) + 9 +
+      (2 * kBtnW + 3);
+  const int dockW = std::min(width - 24, contentW + kPadX * 2);
+  const int dockBottom = std::max(kDockH + 8, height - 16);
+  const int dockTop = dockBottom - kDockH;
+  const int dockLeft = std::max(12, (width - dockW) / 2);
+  const int dockRight = dockLeft + dockW;
+  g.dockBounds = RECT{dockLeft, dockTop, dockRight, dockBottom};
+
+  ui_tokens::drawRoundedBox(mem, g.dockBounds, 12, ui_tokens::kSurfaceDock,
+                            ui_tokens::kBorderHairline, 1);
+
+  const int by = dockTop + (kDockH - kBtnH) / 2;
+  auto strokePen = [](COLORREF c, int w) {
+    LOGBRUSH lb{BS_SOLID, c, 0};
+    return ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
+                        static_cast<DWORD>(w), &lb, 0, nullptr);
+  };
+  auto line = [&](int x0, int y0, int x1, int y1, COLORREF c, int w = 2) {
+    HPEN pn = strokePen(c, w);
+    HGDIOBJ op = SelectObject(mem, pn);
+    MoveToEx(mem, x0, y0, nullptr);
+    LineTo(mem, x1, y1);
+    SelectObject(mem, op);
+    DeleteObject(pn);
+  };
+  auto ring = [&](int l, int t, int r, int b, COLORREF c, int w = 2) {
+    HPEN pn = strokePen(c, w);
+    HGDIOBJ op = SelectObject(mem, pn);
+    HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
+    Ellipse(mem, l, t, r, b);
+    SelectObject(mem, ob);
+    SelectObject(mem, op);
+    DeleteObject(pn);
+  };
+  auto divider = [&](int dx) {
+    RECT d{dx - 5, by + 5, dx - 4, by + kBtnH - 5};
+    HBRUSH b = CreateSolidBrush(ui_tokens::kBorderHairline);
+    FillRect(mem, &d, b);
+    DeleteObject(b);
+  };
+  auto frame = [&](int idx, int x, int w, bool on) -> COLORREF {
+    RECT out{x, by, x + w, by + kBtnH};
+    g.dockBtn[idx] = out;
+    const bool hov = (g.dockHover == idx);
+    const COLORREF fill = on ? ui_tokens::kAccentActiveFill
+                             : (hov ? ui_tokens::kSurfaceHover : ui_tokens::kSurfacePill);
+    const COLORREF brd = on ? ui_tokens::kAccent
+                            : (hov ? ui_tokens::kBorderHover : ui_tokens::kBorderSubtle);
+    ui_tokens::drawRoundedBox(mem, out, 7, fill, brd, 1);
+    return on ? ui_tokens::kIconActive : (hov ? ui_tokens::kIconHover : ui_tokens::kIconResting);
+  };
+
+  int x = dockLeft + kPadX;
+  // 0. Browse / Crosshair
+  {
+    const COLORREF ic = frame(0, x, kBtnW, g.tool == 0 && !g.cprVisible);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    line(cx - 8, cy, cx - 3, cy, ic, 2);
+    line(cx + 3, cy, cx + 8, cy, ic, 2);
+    line(cx, cy - 8, cx, cy - 3, ic, 2);
+    line(cx, cy + 3, cx, cy + 8, ic, 2);
+    ring(cx - 3, cy - 3, cx + 4, cy + 4, ic, 1);
+    x += kBtnW + 3;
+  }
+  // 1. Rotate axes (R)
+  {
+    const COLORREF ic = frame(1, x, kBtnW, g.tool == 1);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    HPEN pn = strokePen(ic, 2);
+    HGDIOBJ op = SelectObject(mem, pn);
+    HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
+    Arc(mem, cx - 7, cy - 7, cx + 8, cy + 8, cx - 7, cy, cx, cy - 7);
+    SelectObject(mem, ob);
+    SelectObject(mem, op);
+    DeleteObject(pn);
+    line(cx - 1, cy - 9, cx + 3, cy - 7, ic, 2);
+    line(cx - 1, cy - 5, cx + 3, cy - 7, ic, 2);
+    x += kBtnW + 3;
+  }
+  // 2. Roll (T)
+  {
+    const COLORREF ic = frame(2, x, kBtnW, g.tool == 2);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    line(cx - 7, cy - 5, cx + 7, cy + 5, ic, 2);
+    line(cx - 5, cy + 7, cx + 5, cy - 7, ic, 1);
+    ring(cx - 2, cy - 2, cx + 3, cy + 3, ic, 2);
+    x += kBtnW + 3;
+  }
+  // 3. Pan
+  {
+    const COLORREF ic = frame(3, x, kBtnW, g.tool == 4);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    line(cx - 7, cy, cx + 7, cy, ic, 2);
+    line(cx, cy - 7, cx, cy + 7, ic, 2);
+    line(cx - 5, cy - 2, cx - 7, cy, ic, 1);
+    line(cx - 5, cy + 2, cx - 7, cy, ic, 1);
+    line(cx + 5, cy - 2, cx + 7, cy, ic, 1);
+    line(cx + 5, cy + 2, cx + 7, cy, ic, 1);
+    x += kBtnW + 3;
+  }
+  // 4. Zoom
+  {
+    const COLORREF ic = frame(4, x, kBtnW, g.tool == 3);
+    const int cx = x + kBtnW / 2 - 1, cy = by + kBtnH / 2 - 1;
+    ring(cx - 6, cy - 6, cx + 5, cy + 5, ic, 2);
+    line(cx + 4, cy + 4, cx + 8, cy + 8, ic, 2);
+    x += kBtnW + 9;
+  }
+  divider(x);
+
+  // 5. Slab mode pill (Срез / MIP / Avg / MinIP)
+  {
+    const bool thick = g.thickness > 0.2;
+    const COLORREF ic = frame(5, x, kSlabW, thick);
+    const wchar_t* lbl = !thick ? L"Срез" : (g.slabMode == 0 ? L"MIP" : g.slabMode == 1 ? L"MinIP" : L"Avg");
+    RECT tr{x, by, x + kSlabW, by + kBtnH};
+    SetTextColor(mem, ic);
+    DrawTextW(mem, lbl, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    x += kSlabW + 3;
+  }
+  // 6. Layout grid (F4)
+  {
+    const COLORREF ic = frame(6, x, kBtnW, false);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    HPEN pn = strokePen(ic, 1);
+    HGDIOBJ op = SelectObject(mem, pn);
+    HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
+    Rectangle(mem, cx - 7, cy - 6, cx + 8, cy + 7);
+    MoveToEx(mem, cx, cy - 6, nullptr); LineTo(mem, cx, cy + 7);
+    MoveToEx(mem, cx - 7, cy, nullptr); LineTo(mem, cx, cy);
+    SelectObject(mem, ob);
+    SelectObject(mem, op);
+    DeleteObject(pn);
+    x += kBtnW + 3;
+  }
+  // 7. Axes / Overlays (F3)
+  {
+    const COLORREF ic = frame(7, x, kBtnW, g.overlays);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    line(cx - 7, cy, cx + 7, cy, ic, 1);
+    line(cx, cy - 7, cx, cy + 7, ic, 1);
+    ring(cx - 5, cy - 5, cx + 6, cy + 6, ic, 1);
+    x += kBtnW + 9;
+  }
+  divider(x);
+
+  // 8. Ruler
+  {
+    const COLORREF ic = frame(8, x, kBtnW, g.tool == 5);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    line(cx - 7, cy + 6, cx + 7, cy - 6, ic, 2);
+    line(cx - 7, cy + 3, cx - 7, cy + 7, ic, 2);
+    line(cx + 7, cy - 7, cx + 7, cy - 3, ic, 2);
+    x += kBtnW + 3;
+  }
+  // 9. Ellipse ROI
+  {
+    const COLORREF ic = frame(9, x, kBtnW, g.tool == 6);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    ring(cx - 8, cy - 5, cx + 8, cy + 6, ic, 2);
+    x += kBtnW + 3;
+  }
+  // 10. CPR curve
+  {
+    const COLORREF ic = frame(10, x, kBtnW, g.tool == 11 || g.cprVisible);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    line(cx - 7, cy + 5, cx - 2, cy - 4, ic, 2);
+    line(cx - 2, cy - 4, cx + 3, cy + 3, ic, 2);
+    line(cx + 3, cy + 3, cx + 7, cy - 5, ic, 2);
+    x += kBtnW + 9;
+  }
+  divider(x);
+
+  // 11. Menu (⋯)
+  {
+    const COLORREF ic = frame(11, x, kBtnW, false);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    HBRUSH db = CreateSolidBrush(ic);
+    HGDIOBJ ob = SelectObject(mem, db);
+    HGDIOBJ op = SelectObject(mem, GetStockObject(NULL_PEN));
+    Ellipse(mem, cx - 7, cy - 2, cx - 3, cy + 2);
+    Ellipse(mem, cx - 2, cy - 2, cx + 2, cy + 2);
+    Ellipse(mem, cx + 3, cy - 2, cx + 7, cy + 2);
+    SelectObject(mem, op);
+    SelectObject(mem, ob);
+    DeleteObject(db);
+    x += kBtnW + 3;
+  }
+  // 12. Reset view
+  {
+    const COLORREF ic = frame(12, x, kBtnW, false);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    HPEN pn = strokePen(ic, 2);
+    HGDIOBJ op = SelectObject(mem, pn);
+    HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
+    Arc(mem, cx - 7, cy - 7, cx + 8, cy + 8, cx + 7, cy, cx, cy - 7);
+    SelectObject(mem, ob);
+    SelectObject(mem, op);
+    DeleteObject(pn);
+    line(cx + 1, cy - 9, cx - 3, cy - 7, ic, 2);
+    line(cx + 1, cy - 5, cx - 3, cy - 7, ic, 2);
+  }
+
+  // Upward-opening tooltip above hovered button
+  if (g.dockHover >= 0 && g.dockHover < 13) {
+    static const wchar_t* kTips[13] = {
+        L"Навигация и перекрестие",
+        L"Вращение осей (R)",
+        L"Крен (T)",
+        L"Панорама",
+        L"Масштаб",
+        L"Режим проекции: срез / MIP / Avg / MinIP (F2)",
+        L"Сетка окон MPR (F4)",
+        L"Оси и подписи (F3)",
+        L"Линейка",
+        L"Эллипс ROI",
+        L"CPR — криволинейная реконструкция",
+        L"Меню 3D MPR (ПКМ)",
+        L"Сбросить вид и оси",
+    };
+    const wchar_t* tip = kTips[g.dockHover];
+    const RECT& hr = g.dockBtn[g.dockHover];
+    SIZE sz{};
+    GetTextExtentPoint32W(mem, tip, static_cast<int>(wcslen(tip)), &sz);
+    const int tw = sz.cx + 18, th = 24;
+    int tl = (hr.left + hr.right) / 2 - tw / 2;
+    tl = std::clamp(tl, 8, std::max(8, width - tw - 8));
+    const int tt = std::max(8, static_cast<int>(g.dockBounds.top) - th - 8);
+    RECT tipRect{tl, tt, tl + tw, tt + th};
+    ui_tokens::drawRoundedBox(mem, tipRect, 6, ui_tokens::kSurfaceHudPill,
+                              ui_tokens::kBorderHairline, 1);
+    SetTextColor(mem, ui_tokens::kTextPrimary);
+    DrawTextW(mem, tip, -1, &tipRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  }
+
+  SelectObject(mem, oldFont);
+}
+
 inline void drawWindow(HDC mem, const RECT& client) {
   HBRUSH bg = CreateSolidBrush(ui_tokens::kCanvasBg);
   FillRect(mem, &client, bg);
@@ -3119,8 +3434,7 @@ inline void drawWindow(HDC mem, const RECT& client) {
                g.cprFlipped ? L" (перевёрнут)" : L"",
                thick, g.ww, g.wl, g.cprLengthMm, g.cprFovMm, g.cprAngle * 180.0 / 3.141592653589793, g.cprPixel);
     }
-    SetTextColor(mem, RGB(210, 210, 210));
-    TextOutW(mem, 8, 8, bar, static_cast<int>(wcslen(bar)));
+    (void)bar;
     // Аккуратная рамка валидной области выпрямленного CPR.
     if (g.cprMode == 0 && g.cprLengthMm > 0.0) {
       const int cx = area.left + aw / 2;
@@ -3227,17 +3541,11 @@ inline void drawWindow(HDC mem, const RECT& client) {
       SetTextColor(mem, RGB(255, 220, 80));
       TextOutW(mem, 8, client.bottom - 20, line, static_cast<int>(wcslen(line)));
     }
+    drawMprDock(mem, client);
     return;
   }
   for (int i = 0; i < 3; ++i) blitPlane(mem, i);
-  SetBkMode(mem, TRANSPARENT);
-  SetTextColor(mem, RGB(210, 210, 210));
-  const wchar_t* center = g.centerMode == 0 ? L"центр: всегда" : g.centerMode == 1 ? L"центр: если скрыт" : L"центр: никогда";
-  wchar_t bar[240];
-  swprintf(bar, 240,
-           L"3D MPR%ls   F3 оси   R поворот   T крен   H толщина   F2 срез/MIP/Avg/MinIP   F4 сетка   ПКМ — меню   %ls",
-           g.fusion ? L" · ПЭТ" : L"", center);
-  TextOutW(mem, 8, 8, bar, static_cast<int>(wcslen(bar)));
+  drawMprDock(mem, client);
 }
 
 inline void paint(HWND window) {
@@ -3851,13 +4159,37 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
       SetFocus(window);
       const int x = GET_X_LPARAM(lParam);
       const int y = GET_Y_LPARAM(lParam);
-      if (g.cprVisible) {
-        if (message == WM_LBUTTONDOWN && y < 34) {
-          // Клик по верхней строке состояния — переключить режим CPR.
-          toggleCprMode();
+      if (mprDockHit(x, y)) {
+        if (message == WM_LBUTTONDOWN) {
+          const int bid = mprDockHitId(x, y);
+          switch (bid) {
+            case 0: g.tool = 0; g.cprVisible = false; g.dirty = true; break;
+            case 1: g.tool = (g.tool == 1 ? 0 : 1); break;
+            case 2: g.tool = (g.tool == 2 ? 0 : 2); break;
+            case 3: g.tool = (g.tool == 4 ? 0 : 4); break;
+            case 4: g.tool = (g.tool == 3 ? 0 : 3); break;
+            case 5: cycleSlabMode(); g.dirty = true; break;
+            case 6: g.layout = (g.layout + 1) % 6; g.maximized = -1; g.dirty = true; break;
+            case 7: g.overlays = !g.overlays; break;
+            case 8: g.tool = (g.tool == 5 ? 0 : 5); break;
+            case 9: g.tool = (g.tool == 6 ? 0 : 6); break;
+            case 10:
+              if (g.cprVisible) {
+                toggleCprMode();
+              } else {
+                g.tool = (g.tool == 11 ? 0 : 11);
+              }
+              g.dirty = true;
+              break;
+            case 11: showMenu(window, x, std::max(10, static_cast<int>(g.dockBounds.top) - 10)); return 0;
+            case 12: resetScene(); g.dirty = true; break;
+            default: break;
+          }
           InvalidateRect(window, nullptr, FALSE);
-          return 0;
         }
+        return 0;
+      }
+      if (g.cprVisible) {
         if (message == WM_MBUTTONDOWN) {
           g.drag = 14;
           g.last = POINT{x, y};
@@ -3873,21 +4205,17 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         }
         return 0;
       }
-      if (message == WM_LBUTTONDOWN && y < 34) {
-        showMenu(window, x, y);
-        return 0;
-      }
       const int plane = hitPlane(x, y);
       if (plane < 0) return 0;
       if (message == WM_LBUTTONDOWN && g.maximized < 0) {
         RECT client{};
         GetClientRect(window, &client);
         const int W = client.right;
-        const int H = client.bottom - 34 - 22;
+        const int H = client.bottom;
         const int xa = static_cast<int>(W * g.splitA);
         const int xb = static_cast<int>(W * g.splitB);
-        const int ya = 34 + static_cast<int>(H * g.splitA);
-        const int yb = 34 + static_cast<int>(H * g.splitB);
+        const int ya = static_cast<int>(H * g.splitA);
+        const int yb = static_cast<int>(H * g.splitB);
         int split = 0;
         if ((g.layout <= 2 && (std::abs(x - xa) < 5 || (g.layout == 2 && std::abs(x - xb) < 5))) ||
             (g.layout >= 3 && (std::abs(y - ya) < 5 || (g.layout == 5 && std::abs(y - yb) < 5)))) {
@@ -4055,10 +4383,14 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
       const int x = GET_X_LPARAM(lParam);
       const int y = GET_Y_LPARAM(lParam);
       if (g.drag == 0) {
-        // Мышь без кнопки: резиновая нить угла и кривой CPR, визир и живой 3D-курсор в CPR.
+        // Мышь без кнопки: подсветка нижней капсулы, резиновая нить и живой 3D-курсор.
+        const int nextDockHover = mprDockHitId(x, y);
+        const bool dockChanged = nextDockHover != g.dockHover;
+        g.dockHover = nextDockHover;
         const bool moved = !g.hoverValid || g.hover.x != x || g.hover.y != y;
         g.hover = POINT{x, y};
         g.hoverValid = true;
+        if (dockChanged) InvalidateRect(window, nullptr, FALSE);
         if (moved && g.cprVisible && g.cprAnatomy && !g.cprCursorLocked) {
           V3 mm{};
           double s = 0.0, t = 0.0;
@@ -4153,9 +4485,9 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
             g.splitA = std::clamp(f, 0.08, (g.layout == 2 ? g.splitB : 1.0) - 0.08);
           }
         } else {
-          const double f = (y - 34) / static_cast<double>(std::max(1L, client.bottom - 56));
-          if (g.layout == 5 && std::abs(y - (34 + static_cast<int>((client.bottom - 56) * g.splitB))) <
-                                  std::abs(y - (34 + static_cast<int>((client.bottom - 56) * g.splitA)))) {
+          const double f = y / static_cast<double>(std::max(1L, client.bottom));
+          if (g.layout == 5 && std::abs(y - static_cast<int>(client.bottom * g.splitB)) <
+                                  std::abs(y - static_cast<int>(client.bottom * g.splitA))) {
             g.splitB = std::clamp(f, g.splitA + 0.08, 0.92);
           } else {
             g.splitA = std::clamp(f, 0.08, (g.layout == 5 ? g.splitB : 1.0) - 0.08);

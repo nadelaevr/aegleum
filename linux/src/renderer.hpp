@@ -82,7 +82,9 @@ bool upload(GLuint texture, int width, int height, GLenum format, const void* pi
   glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, format,
                   format == GL_RED ? GL_FLOAT : GL_UNSIGNED_BYTE, pixels);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  return check("texture upload", error);
+  (void)error;
+  // Avoid glGetError() on the hot per-frame upload path: Mesa drains the GPU pipeline on every call.
+  return true;
 }
 
 bool uploadVolume(GLuint& texture, int width, int height, int depth, const float* voxels,

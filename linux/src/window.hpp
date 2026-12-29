@@ -477,18 +477,24 @@ inline gboolean motion(HWND, GdkEventMotion* event, gpointer data) {
 inline gboolean scroll(HWND, GdkEventScroll* event, gpointer data) {
   HWND hwnd = GTK_WIDGET(data);
   auto win = lookup(hwnd);
-  if (event->direction == GDK_SCROLL_SMOOTH) {
-    win->scroll -= event->delta_y;
-    if (event->is_stop) win->scroll = 0;
-  } else if (event->direction == GDK_SCROLL_UP) win->scroll = 1;
-  else if (event->direction == GDK_SCROLL_DOWN) win->scroll = -1;
-  else return FALSE;
+  if (!win) return FALSE;
   POINT pt{static_cast<long>(event->x), static_cast<long>(event->y)};
   ClientToScreen(hwnd, &pt);
-  while (win->scroll >= 1 || win->scroll <= -1) {
-    const int step = win->scroll > 0 ? 1 : -1;
-    win->scroll -= step;
-    SendMessageW(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(mouseKeys(event->state), step * WHEEL_DELTA),
+  int delta = 0;
+  if (event->direction == GDK_SCROLL_SMOOTH) {
+    // Forward smooth wheel/touchpad delta directly in WHEEL_DELTA units so
+    // pet::wheelScrollSteps accumulates fractional notches without dropping on is_stop.
+    delta = static_cast<int>(std::lround(-event->delta_y * WHEEL_DELTA));
+    if (event->is_stop) win->scroll = 0;
+  } else if (event->direction == GDK_SCROLL_UP) {
+    delta = WHEEL_DELTA;
+  } else if (event->direction == GDK_SCROLL_DOWN) {
+    delta = -WHEEL_DELTA;
+  } else {
+    return FALSE;
+  }
+  if (delta != 0) {
+    SendMessageW(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(mouseKeys(event->state), delta),
                  MAKELPARAM(pt.x, pt.y));
   }
   return TRUE;
