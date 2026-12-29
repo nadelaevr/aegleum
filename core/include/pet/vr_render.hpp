@@ -31,6 +31,7 @@ inline VrWindowDefault vrPresetDefaultWindow(int preset) {
     case 1: return {900.0, 280.0};    // Angio (CTA): scarlet vessels + ivory bone/calcifications
     case 2: return {500.0, 80.0};     // Soft tissue
     case 3: return {1500.0, -500.0};  // Lungs / airways
+    case 5: return {900.0, 450.0};    // Brain (T1 MRI normalized W/L)
     default: return {600.0, -100.0};  // Skin / surface
   }
 }
@@ -43,6 +44,7 @@ inline float vrPresetCutoffT(int preset) {
     case 1: return 0.39f;  // Angio
     case 2: return 0.30f;  // Soft tissue
     case 3: return 0.10f;  // Lungs
+    case 5: return 0.28f;  // Brain (T1 MRI)
     default: return 0.22f; // Skin
   }
 }
@@ -136,7 +138,7 @@ inline VrRgba evalVrTransferFunction(float t, int preset, float opacityScale = 0
       a = 0.62f + 0.30f * u;
       rgb = mix3(0.94f, 0.88f, 0.80f, 1.00f, 0.98f, 0.94f, u);
     }
-  } else {
+  } else if (preset == 4) {
     // Кожа (Skin / surface)
     if (t < 0.22f) {
       return {};
@@ -148,6 +150,23 @@ inline VrRgba evalVrTransferFunction(float t, int preset, float opacityScale = 0
       const float u = (t - 0.45f) / 0.55f;
       a = 0.55f + 0.40f * u;
       rgb = mix3(0.94f, 0.78f, 0.66f, 0.99f, 0.92f, 0.84f, u);
+    }
+  } else {
+    // Мозг (Brain — 3D T1 MRI: transparent air/CSF, cortical gray matter -> white matter)
+    if (t < 0.28f) {
+      return {};
+    } else if (t < 0.54f) {
+      const float u = (t - 0.28f) / 0.26f;
+      a = 0.76f * u * u;
+      rgb = mix3(0.76f, 0.54f, 0.48f, 0.88f, 0.72f, 0.64f, u);
+    } else if (t < 0.84f) {
+      const float u = (t - 0.54f) / 0.30f;
+      a = 0.76f + 0.16f * u;
+      rgb = mix3(0.88f, 0.72f, 0.64f, 0.96f, 0.90f, 0.84f, u);
+    } else {
+      const float u = (t - 0.84f) / 0.16f;
+      a = 0.92f - 0.40f * u;
+      rgb = mix3(0.96f, 0.90f, 0.84f, 0.96f, 0.86f, 0.68f, u);
     }
   }
 

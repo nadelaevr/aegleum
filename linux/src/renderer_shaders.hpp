@@ -132,6 +132,7 @@ float presetCutoffT(int preset) {
     if (preset == 1) return 0.39;
     if (preset == 2) return 0.30;
     if (preset == 3) return 0.10;
+    if (preset == 5) return 0.28;
     return 0.22;
 }
 
@@ -200,7 +201,7 @@ vec4 transferFunction(float t, int preset) {
             a = 0.62 + 0.30 * u;
             rgb = mix(vec3(0.94, 0.88, 0.80), vec3(1.00, 0.98, 0.94), u);
         }
-    } else { // Skin
+    } else if (preset == 4) { // Skin
         if (t < 0.22) return vec4(0.0);
         if (t < 0.45) {
             float u = (t - 0.22) / 0.23;
@@ -210,6 +211,21 @@ vec4 transferFunction(float t, int preset) {
             float u = (t - 0.45) / 0.55;
             a = 0.55 + 0.40 * u;
             rgb = mix(vec3(0.94, 0.78, 0.66), vec3(0.99, 0.92, 0.84), u);
+        }
+    } else { // Brain (3D T1 MRI)
+        if (t < 0.28) return vec4(0.0);
+        if (t < 0.54) {
+            float u = (t - 0.28) / 0.26;
+            a = 0.76 * u * u;
+            rgb = mix(vec3(0.76, 0.54, 0.48), vec3(0.88, 0.72, 0.64), u);
+        } else if (t < 0.84) {
+            float u = (t - 0.54) / 0.30;
+            a = 0.76 + 0.16 * u;
+            rgb = mix(vec3(0.88, 0.72, 0.64), vec3(0.96, 0.90, 0.84), u);
+        } else {
+            float u = (t - 0.84) / 0.16;
+            a = 0.92 - 0.40 * u;
+            rgb = mix(vec3(0.96, 0.90, 0.84), vec3(0.96, 0.86, 0.68), u);
         }
     }
     return vec4(rgb, clamp(a * windowParams.y, 0.0, 1.0));
@@ -345,6 +361,451 @@ void main() {
         t += 1.0;
     }
     imageStore(dest, id, vec4(acc, 1));
+}
+)glsl";
+
+
+// Progressive Monte Carlo volumetric path tracer (Cinematic Rendering).
+// Port of kCinematicShaderSource in native/src/trace_shader.hpp.
+constexpr char cinematicSource[] = R"glsl(
+layout(local_size_x=8, local_size_y=8) in;
+layout(binding=0) uniform sampler3D volume;
+layout(binding=1) uniform sampler3D cutMask;
+layout(rgba32f, binding=0) writeonly uniform image2D dest;
+layout(rgba32f, binding=1) uniform image2D accum;
+layout(std140, binding=0) uniform TraceParams {
+    vec4 dims, origin, rightStep, upStep, forwardStep;
+    vec4 windowParams, lightParams, outputParams, extraParams;
+    vec4 clipMin, clipMax;
+};
+
+const float kPi = 3.14159265359;
+const float kInvPi = 0.31830988618;
+
+uint pcgHash(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float rand01(inout uint rng) {
+    rng = pcgHash(rng);
+    return float(rng & 0x00FFFFFFu) * (1.0 / 16777216.0);
+}
+
+bool insideVolume(vec3 p) {
+    return all(greaterThanEqual(p, vec3(-0.5))) && all(lessThanEqual(p, dims.xyz - 0.5));
+}
+
+float sampleAt(vec3 p) {
+    return textureLod(volume, (p + 0.5) / dims.xyz, 0.0).r;
+}
+
+bool isCutOut(vec3 p, bool cutOn) {
+    if (!cutOn) return false;
+    return textureLod(cutMask, (p + 0.5) / dims.xyz, 0.0).r < 0.5;
+}
+
+vec3 outwardGradientAt(vec3 p, vec3 invSpacing) {
+    float gx = sampleAt(p + vec3(1.0, 0.0, 0.0)) - sampleAt(p - vec3(1.0, 0.0, 0.0));
+    float gy = sampleAt(p + vec3(0.0, 1.0, 0.0)) - sampleAt(p - vec3(0.0, 1.0, 0.0));
+    float gz = sampleAt(p + vec3(0.0, 0.0, 1.0)) - sampleAt(p - vec3(0.0, 0.0, 1.0));
+    return -0.5 * vec3(gx * invSpacing.x, gy * invSpacing.y, gz * invSpacing.z);
+}
+
+bool intersectBox(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax, out float t0, out float t1) {
+    vec3 inv = vec3(abs(rd.x) > 1e-8 ? 1.0 / rd.x : 1e8,
+                    abs(rd.y) > 1e-8 ? 1.0 / rd.y : 1e8,
+                    abs(rd.z) > 1e-8 ? 1.0 / rd.z : 1e8);
+    vec3 tmin = (bmin - ro) * inv;
+    vec3 tmax = (bmax - ro) * inv;
+    vec3 tsmall = min(tmin, tmax);
+    vec3 tbig = max(tmin, tmax);
+    t0 = max(max(tsmall.x, tsmall.y), tsmall.z);
+    t1 = min(min(tbig.x, tbig.y), tbig.z);
+    return t1 >= max(t0, 0.0);
+}
+
+void buildBasis(vec3 n, out vec3 t, out vec3 b) {
+    vec3 up = abs(n.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    t = normalize(cross(up, n));
+    b = cross(n, t);
+}
+
+vec3 sampleCone(vec3 dir, float cosMax, inout uint rng) {
+    float u1 = rand01(rng);
+    float u2 = rand01(rng);
+    float cosTheta = mix(cosMax, 1.0, u1);
+    float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+    float phi = 2.0 * kPi * u2;
+    vec3 t, b;
+    buildBasis(dir, t, b);
+    return normalize(t * (cos(phi) * sinTheta) + b * (sin(phi) * sinTheta) + dir * cosTheta);
+}
+
+vec3 sampleCosineHemisphere(vec3 n, inout uint rng) {
+    float u1 = rand01(rng);
+    float u2 = rand01(rng);
+    float r = sqrt(u1);
+    float phi = 2.0 * kPi * u2;
+    float x = r * cos(phi);
+    float y = r * sin(phi);
+    float z = sqrt(max(0.0, 1.0 - u1));
+    vec3 t, b;
+    buildBasis(n, t, b);
+    return normalize(t * x + b * y + n * z);
+}
+
+float hgPhase(float cosTheta, float g) {
+    float g2 = g * g;
+    float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4);
+    return (1.0 - g2) / (4.0 * kPi * denom * sqrt(denom));
+}
+
+vec3 sampleHG(vec3 wi, float g, inout uint rng) {
+    float u1 = rand01(rng);
+    float u2 = rand01(rng);
+    float cosTheta;
+    if (abs(g) < 1e-3) {
+        cosTheta = 1.0 - 2.0 * u1;
+    } else {
+        float sq = (1.0 - g * g) / (1.0 - g + 2.0 * g * u1);
+        cosTheta = (1.0 + g * g - sq * sq) / (2.0 * g);
+    }
+    cosTheta = clamp(cosTheta, -1.0, 1.0);
+    float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+    float phi = 2.0 * kPi * u2;
+    vec3 t, b;
+    buildBasis(wi, t, b);
+    return normalize(t * (cos(phi) * sinTheta) + b * (sin(phi) * sinTheta) + wi * cosTheta);
+}
+
+struct CinMat {
+    vec3 albedo;
+    float density;
+    float rough;
+    float spec;
+};
+
+CinMat cinematicTF(float t, int preset) {
+    CinMat m;
+    m.albedo = vec3(0.0);
+    m.density = 0.0;
+    m.rough = 0.45;
+    m.spec = 0.25;
+    t = clamp(t, 0.0, 1.0);
+
+    if (preset <= 0) {
+        if (t < 0.42) return m;
+        if (t < 0.56) {
+            float u = (t - 0.42) / 0.14;
+            m.density = 0.55 * u * u;
+            m.albedo = mix(vec3(0.76, 0.62, 0.46), vec3(0.92, 0.86, 0.74), u);
+            m.rough = 0.34;
+            m.spec = 0.35;
+        } else {
+            float u = (t - 0.56) / 0.44;
+            m.density = 0.55 + 0.45 * u;
+            m.albedo = mix(vec3(0.92, 0.86, 0.74), vec3(0.98, 0.96, 0.91), u);
+            m.rough = 0.24;
+            m.spec = 0.45;
+        }
+    } else if (preset == 1) {
+        if (t < 0.28) return m;
+        if (t < 0.42) {
+            float u = (t - 0.28) / 0.14;
+            m.density = 0.18 * u * u;
+            m.albedo = mix(vec3(0.56, 0.13, 0.10), vec3(0.78, 0.22, 0.16), u);
+            m.rough = 0.42;
+            m.spec = 0.28;
+        } else if (t < 0.68) {
+            float u = (t - 0.42) / 0.26;
+            m.density = 0.18 + 0.68 * u;
+            m.albedo = mix(vec3(0.84, 0.14, 0.10), vec3(0.95, 0.66, 0.48), u);
+            m.rough = 0.22;
+            m.spec = 0.50;
+        } else {
+            float u = (t - 0.68) / 0.32;
+            m.density = 0.86 + 0.14 * u;
+            m.albedo = mix(vec3(0.95, 0.88, 0.76), vec3(0.99, 0.97, 0.93), u);
+            m.rough = 0.24;
+            m.spec = 0.45;
+        }
+    } else if (preset == 2) {
+        if (t < 0.26) return m;
+        if (t < 0.54) {
+            float u = (t - 0.26) / 0.28;
+            m.density = 0.42 * u * u;
+            m.albedo = mix(vec3(0.66, 0.24, 0.20), vec3(0.88, 0.56, 0.45), u);
+            m.rough = 0.38;
+            m.spec = 0.30;
+        } else {
+            float u = (t - 0.54) / 0.46;
+            m.density = 0.42 + 0.52 * u;
+            m.albedo = mix(vec3(0.88, 0.56, 0.45), vec3(0.97, 0.92, 0.84), u);
+            m.rough = 0.28;
+            m.spec = 0.40;
+        }
+    } else if (preset == 3) {
+        if (t < 0.09) return m;
+        if (t < 0.30) {
+            float u = (t - 0.09) / 0.21;
+            m.density = 0.16 * u * u;
+            m.albedo = mix(vec3(0.16, 0.40, 0.68), vec3(0.42, 0.70, 0.88), u);
+            m.rough = 0.50;
+            m.spec = 0.18;
+        } else if (t < 0.60) {
+            float u = (t - 0.30) / 0.30;
+            m.density = 0.16 + 0.48 * u;
+            m.albedo = mix(vec3(0.76, 0.42, 0.28), vec3(0.94, 0.74, 0.46), u);
+            m.rough = 0.32;
+            m.spec = 0.35;
+        } else {
+            float u = (t - 0.60) / 0.40;
+            m.density = 0.64 + 0.36 * u;
+            m.albedo = mix(vec3(0.94, 0.88, 0.79), vec3(0.99, 0.97, 0.93), u);
+            m.rough = 0.25;
+            m.spec = 0.45;
+        }
+    } else if (preset == 4) {
+        if (t < 0.21) return m;
+        if (t < 0.46) {
+            float u = (t - 0.21) / 0.25;
+            m.density = 0.58 * u * u;
+            m.albedo = mix(vec3(0.78, 0.52, 0.40), vec3(0.93, 0.75, 0.63), u);
+            m.rough = 0.40;
+            m.spec = 0.24;
+        } else {
+            float u = (t - 0.46) / 0.54;
+            m.density = 0.58 + 0.38 * u;
+            m.albedo = mix(vec3(0.93, 0.75, 0.63), vec3(0.98, 0.91, 0.83), u);
+            m.rough = 0.35;
+            m.spec = 0.28;
+        }
+    } else {
+        if (t < 0.28) return m;
+        if (t < 0.54) {
+            float u = (t - 0.28) / 0.26;
+            m.density = 0.74 * u * u;
+            m.albedo = mix(vec3(0.74, 0.50, 0.44), vec3(0.88, 0.71, 0.63), u);
+            m.rough = 0.34;
+            m.spec = 0.34;
+        } else if (t < 0.84) {
+            float u = (t - 0.54) / 0.30;
+            m.density = 0.74 + 0.22 * u;
+            m.albedo = mix(vec3(0.88, 0.71, 0.63), vec3(0.96, 0.90, 0.84), u);
+            m.rough = 0.28;
+            m.spec = 0.38;
+        } else {
+            float u = (t - 0.84) / 0.16;
+            m.density = 0.96 - 0.44 * u;
+            m.albedo = mix(vec3(0.96, 0.90, 0.84), vec3(0.95, 0.84, 0.66), u);
+            m.rough = 0.36;
+            m.spec = 0.25;
+        }
+    }
+    return m;
+}
+
+float ratioTransmittance(vec3 roMm, vec3 rdMm, vec3 bminMm, vec3 bmaxMm,
+                         vec3 invSpacing, float sigmaMax, float lower, float valueScale,
+                         int preset, bool cutOn, inout uint rng) {
+    float t0, t1;
+    if (!intersectBox(roMm, rdMm, bminMm, bmaxMm, t0, t1)) return 1.0;
+    float t = max(t0, 0.0);
+    float T = 1.0;
+    for (int step = 0; step < 64; ++step) {
+        t -= log(max(rand01(rng), 1e-6)) / sigmaMax;
+        if (t >= t1) break;
+        vec3 pIdx = (roMm + rdMm * t) * invSpacing;
+        if (!insideVolume(pIdx) || isCutOut(pIdx, cutOn)) continue;
+        float tNorm = clamp((sampleAt(pIdx) - lower) * valueScale, 0.0, 1.0);
+        CinMat m = cinematicTF(tNorm, preset);
+        T *= (1.0 - m.density);
+        if (T < 0.01) return 0.0;
+    }
+    return T;
+}
+
+vec3 acesToneMap(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    int outW = int(outputParams.x);
+    int outH = int(outputParams.y);
+    if (id.x >= outW || id.y >= outH) return;
+
+    float lower = forwardStep.w;
+    float valueScale = windowParams.x;
+    float opacityScale = clamp(windowParams.y, 0.15, 2.0);
+    int preset = int(extraParams.x + 0.5);
+    float sampleOffset = extraParams.y;
+    int sppThisPass = clamp(int(extraParams.z + 0.5), 1, 8);
+    uint passSeed = uint(extraParams.w + 0.5);
+    int flags = int(clipMin.w + 0.5);
+    bool clipOn = (flags & 1) != 0;
+    bool cutOn = (flags & 2) != 0;
+
+    vec3 invSpacing = vec3(
+        rightStep.w > 1e-4 ? rightStep.w : 1.0,
+        upStep.w > 1e-4 ? upStep.w : 1.0,
+        clipMax.w > 1e-4 ? clipMax.w : 1.0);
+    vec3 spacing = 1.0 / invSpacing;
+    float voxelMm = max(min(spacing.x, min(spacing.y, spacing.z)), 0.25);
+    float volDiagMm = max(length(dims.xyz * spacing), 1.0);
+    float sigmaMax = min(0.65 / voxelMm, 210.0 / volDiagMm) * opacityScale;
+
+    vec3 bminIdx = vec3(-0.5);
+    vec3 bmaxIdx = dims.xyz - 0.5;
+    if (clipOn) {
+        bminIdx = max(bminIdx, clipMin.xyz * dims.xyz - 0.5);
+        bmaxIdx = min(bmaxIdx, clipMax.xyz * dims.xyz - 0.5);
+    }
+    vec3 bminMm = bminIdx * spacing;
+    vec3 bmaxMm = bmaxIdx * spacing;
+
+    vec3 camFwd = normalize(forwardStep.xyz * spacing);
+    vec3 camRight = normalize(rightStep.xyz * spacing);
+    vec3 camUp = normalize(-upStep.xyz * spacing);
+
+    vec3 keyDir = normalize(-0.46 * camRight + 0.60 * camUp - 0.65 * camFwd);
+    vec3 rimDir = normalize( 0.76 * camRight + 0.36 * camUp + 0.54 * camFwd);
+    vec3 keyRad = vec3(4.2, 3.85, 3.4);
+    vec3 rimRad = vec3(1.8, 2.15, 2.75);
+
+    vec4 acc = (sampleOffset < 0.5) ? vec4(0.0) : imageLoad(accum, id);
+
+    vec3 passSum = vec3(0.0);
+    for (int s = 0; s < sppThisPass; ++s) {
+        uint rng = pcgHash(uint(id.x) * 1973u ^ uint(id.y) * 9277u ^ (passSeed * 26699u + uint(s) * 31847u) ^ 0x9E3779B9u);
+
+        float jx = rand01(rng) - 0.5;
+        float jy = rand01(rng) - 0.5;
+        vec3 pixIdx = origin.xyz + rightStep.xyz * (float(id.x) + jx) + upStep.xyz * (float(id.y) + jy);
+        vec3 roMm = pixIdx * spacing;
+        vec3 rdMm = camFwd;
+
+        vec3 throughput = vec3(1.0);
+        vec3 rad = vec3(0.0);
+
+        for (int bounce = 0; bounce < 4; ++bounce) {
+            float t0, t1;
+            if (!intersectBox(roMm, rdMm, bminMm, bmaxMm, t0, t1)) {
+                if (bounce > 0) {
+                    vec3 env = mix(vec3(0.06, 0.07, 0.09), vec3(0.28, 0.30, 0.34),
+                                   clamp(0.5 + 0.5 * dot(rdMm, camUp), 0.0, 1.0));
+                    rad += throughput * env;
+                }
+                break;
+            }
+
+            float t = max(t0, 0.0);
+            bool scattered = false;
+            vec3 posMm = roMm;
+            vec3 posIdx = vec3(0.0);
+            CinMat mat;
+            mat.albedo = vec3(0.0);
+            mat.density = 0.0;
+            mat.rough = 0.45;
+            mat.spec = 0.25;
+
+            for (int w = 0; w < 256; ++w) {
+                t -= log(max(rand01(rng), 1e-6)) / sigmaMax;
+                if (t >= t1) break;
+                posMm = roMm + rdMm * t;
+                posIdx = posMm * invSpacing;
+                if (!insideVolume(posIdx) || isCutOut(posIdx, cutOn)) continue;
+                float tNorm = clamp((sampleAt(posIdx) - lower) * valueScale, 0.0, 1.0);
+                mat = cinematicTF(tNorm, preset);
+                if (mat.density > 0.0 && rand01(rng) < mat.density) {
+                    scattered = true;
+                    break;
+                }
+            }
+
+            if (!scattered) {
+                if (bounce > 0) {
+                    vec3 env = mix(vec3(0.06, 0.07, 0.09), vec3(0.28, 0.30, 0.34),
+                                   clamp(0.5 + 0.5 * dot(rdMm, camUp), 0.0, 1.0));
+                    rad += throughput * env;
+                }
+                break;
+            }
+
+            vec3 g = outwardGradientAt(posIdx, invSpacing);
+            float gLen = length(g);
+            float surfBlend = smoothstep(0.06, 0.32, gLen * valueScale * voxelMm);
+            vec3 wo = -rdMm;
+            vec3 N = gLen > 1e-5 ? (g / gLen) : wo;
+            if (dot(N, wo) < 0.0) N = -N;
+
+            float pickKey = rand01(rng) < 0.65 ? 1.0 : 0.0;
+            vec3 lCenter = pickKey > 0.5 ? keyDir : rimDir;
+            float cosCone = pickKey > 0.5 ? 0.975 : 0.955;
+            vec3 lRad = pickKey > 0.5 ? keyRad : rimRad;
+            float pickPdf = pickKey > 0.5 ? 0.65 : 0.35;
+            vec3 wi = sampleCone(lCenter, cosCone, rng);
+
+            float Tshadow = ratioTransmittance(posMm + wi * (0.6 * voxelMm), wi, bminMm, bmaxMm,
+                                               invSpacing, sigmaMax, lower, valueScale,
+                                               preset, cutOn, rng);
+            if (Tshadow > 0.001) {
+                float ndl = max(dot(N, wi), 0.0);
+                vec3 H = normalize(wo + wi);
+                float shininess = mix(12.0, 96.0, 1.0 - mat.rough);
+                float specLobe = ((shininess + 2.0) / (8.0 * kPi)) * pow(max(dot(N, H), 0.0), shininess) * ndl;
+                vec3 surfVal = mat.albedo * (ndl * kInvPi) + vec3(1.0, 0.98, 0.95) * (mat.spec * specLobe);
+                vec3 volVal = mat.albedo * hgPhase(dot(rdMm, wi), 0.35);
+                vec3 fVal = mix(volVal, surfVal, surfBlend);
+                rad += throughput * lRad * Tshadow * fVal / pickPdf;
+            }
+
+            vec3 newDir;
+            if (rand01(rng) < surfBlend) {
+                float specProb = 0.25 * mat.spec;
+                if (rand01(rng) < specProb) {
+                    vec3 refl = reflect(-wo, N);
+                    float cosRough = mix(0.995, 0.72, mat.rough * mat.rough);
+                    newDir = sampleCone(refl, cosRough, rng);
+                    if (dot(newDir, N) <= 0.0) newDir = sampleCosineHemisphere(N, rng);
+                    throughput *= mix(vec3(1.0), mat.albedo, 0.25);
+                } else {
+                    newDir = sampleCosineHemisphere(N, rng);
+                    throughput *= mat.albedo;
+                }
+            } else {
+                newDir = sampleHG(rdMm, 0.35, rng);
+                throughput *= mat.albedo;
+            }
+
+            if (bounce >= 1) {
+                float pSurv = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.10, 0.92);
+                if (rand01(rng) > pSurv) break;
+                throughput /= pSurv;
+            }
+
+            roMm = posMm + newDir * (0.65 * voxelMm);
+            rdMm = newDir;
+        }
+
+        passSum += min(rad, vec3(12.0));
+    }
+
+    acc.rgb += passSum;
+    acc.a += float(sppThisPass);
+    imageStore(accum, id, acc);
+
+    vec3 hdr = (acc.rgb / max(acc.a, 1.0)) * 1.25;
+    vec3 mapped = acesToneMap(hdr);
+    vec3 srgb = pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
+    imageStore(dest, id, vec4(srgb, 1.0));
 }
 )glsl";
 

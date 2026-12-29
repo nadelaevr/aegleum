@@ -36,10 +36,10 @@ struct TraceView {
   double ambient = 0.22;
   double diffuse = 0.78;
   double specular = 0.38;
-  int mode = 0;             // 0 — MIP, 1 — VR, 2 — PET inverted MIP
+  int mode = 0;             // 0 — MIP, 1 — VR, 2 — PET inverted MIP, 3 — Cinematic
   bool hotIron = false;     // совместимость с тестами: включает hot iron
   int colourMap = 0;        // 0 серая, 1 hot iron, 2 радужная (для MIP)
-  int vrPreset = 0;         // 0 кости, 1 ангио, 2 мягкие, 3 лёгкие, 4 кожа
+  int vrPreset = 0;         // 0 кости, 1 ангио, 2 мягкие, 3 лёгкие, 4 кожа, 5 мозг
   double slabMm = 0.0;      // толщина слоя MIP, 0 — весь объём
   double slabOffsetMm = 0.0;// сдвиг центра слоя вдоль луча
   bool clipEnabled = false;
@@ -119,7 +119,7 @@ inline bool buildTraceParams(const TraceVolume& volume, const TraceView& view,
   const double minSpacing = std::min({spacingX, spacingY, spacingZ});
   double stepMm = view.stepMm;
   if (stepMm <= 0.0) {
-    if (view.mode == 1) {
+    if (view.mode == 1 || view.mode == 3) {
       // Tighten ray step slightly on zoom-in for razor-sharp vessel/bone surfaces,
       // while keeping a fast default step when zoomed out.
       const double zoomTighten = std::clamp(1.0 / std::sqrt(std::max(zoom, 1.0)), 0.60, 1.0);
@@ -128,7 +128,7 @@ inline bool buildTraceParams(const TraceVolume& volume, const TraceView& view,
       stepMm = std::max(0.30, minSpacing);
     }
   }
-  const int maxStepCap = view.mode == 1 ? 1800 : 2560;
+  const int maxStepCap = (view.mode == 1 || view.mode == 3) ? 1800 : 2560;
   int steps = static_cast<int>(std::min(static_cast<double>(maxStepCap), (2.0 * radius) / stepMm + 2.0));
   if (steps >= maxStepCap) {
     stepMm = (2.0 * radius) / static_cast<double>(maxStepCap - 2);
@@ -195,9 +195,9 @@ inline bool buildTraceParams(const TraceVolume& volume, const TraceView& view,
   // 0 MIP, 1 VR, 2 PET inverted MIP
   params.output[3] = static_cast<float>(view.mode);
 
-  // MIP: colour map in extra.x; VR: transfer-function preset in extra.x
-  if (view.mode == 1) {
-    params.extra[0] = static_cast<float>(std::clamp(view.vrPreset, 0, 4));
+  // MIP: colour map in extra.x; VR/Cinematic: transfer-function preset in extra.x
+  if (view.mode == 1 || view.mode == 3) {
+    params.extra[0] = static_cast<float>(std::clamp(view.vrPreset, 0, 5));
   } else {
     const int colourMap = view.colourMap > 0 ? view.colourMap : (view.hotIron ? 1 : 0);
     params.extra[0] = static_cast<float>(colourMap);

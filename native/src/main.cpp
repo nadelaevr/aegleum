@@ -771,15 +771,19 @@ struct AppState
   // поддержки compute-шейдеров.
 #ifdef _WIN32
   ID3D11ComputeShader* traceShader = nullptr;
+  ID3D11ComputeShader* cinematicShader = nullptr;
   ID3D11Buffer* traceParams = nullptr;
   ID3D11Texture2D* traceTexture = nullptr;
   ID3D11ShaderResourceView* traceView = nullptr;
   ID3D11UnorderedAccessView* traceUav = nullptr;
+  ID3D11Buffer* cinematicAccumBuffer = nullptr;
+  ID3D11UnorderedAccessView* cinematicAccumUav = nullptr;
 #endif
   int traceWidth = 0;
   int traceHeight = 0;
   bool traceDisplay = false;
   std::string traceError;
+  std::string cinematicError;
   // Фьюжн PET/CT: второй объём в координатах пациента.
   pet::DicomSeries fusionSeries;
   pet::VolumeGrid fusionVolume;
@@ -1004,10 +1008,13 @@ void releaseAll() {
   release(g_state.tracePixelShader);
   release(g_state.panelShader);
   release(g_state.panelVertexShader);
+  release(g_state.cinematicAccumUav);
+  release(g_state.cinematicAccumBuffer);
   release(g_state.traceUav);
   release(g_state.traceView);
   release(g_state.traceTexture);
   release(g_state.traceParams);
+  release(g_state.cinematicShader);
   release(g_state.traceShader);
   release(g_state.mprUav);
   release(g_state.mprView);
@@ -1253,6 +1260,26 @@ bool compileShaders() {
                     : "trace shader compilation failed";
   }
   if (traceErrors) traceErrors->Release();
+
+  // Progressive Monte Carlo path tracer (Cinematic Rendering).
+  ID3DBlob* cinBlob = nullptr;
+  ID3DBlob* cinErrors = nullptr;
+  hr = compile(pet_shader::kCinematicShaderSource, std::strlen(pet_shader::kCinematicShaderSource),
+               "cinematic.hlsl", nullptr, nullptr, "CSCinematic", "cs_5_0", 0, 0, &cinBlob,
+               &cinErrors);
+  if (SUCCEEDED(hr)) {
+    hr = g_state.device->CreateComputeShader(cinBlob->GetBufferPointer(),
+                                             cinBlob->GetBufferSize(), nullptr,
+                                             &g_state.cinematicShader);
+  }
+  if (cinBlob) cinBlob->Release();
+  if (FAILED(hr)) {
+    g_state.cinematicShader = nullptr;
+    g_state.cinematicError =
+        cinErrors ? static_cast<const char*>(cinErrors->GetBufferPointer())
+                  : "cinematic shader compilation failed";
+  }
+  if (cinErrors) cinErrors->Release();
 
   if (!g_state.traceParams) {
     D3D11_BUFFER_DESC traceDesc{};
@@ -1984,6 +2011,14 @@ bool ensureTraceTargets(int width, int height) {
   if (g_state.traceView && g_state.traceWidth == width && g_state.traceHeight == height) {
     return true;
   }
+  if (g_state.cinematicAccumUav) {
+    g_state.cinematicAccumUav->Release();
+    g_state.cinematicAccumUav = nullptr;
+  }
+  if (g_state.cinematicAccumBuffer) {
+    g_state.cinematicAccumBuffer->Release();
+    g_state.cinematicAccumBuffer = nullptr;
+  }
   if (g_state.traceUav) {
     g_state.traceUav->Release();
     g_state.traceUav = nullptr;
@@ -2014,9 +2049,26 @@ bool ensureTraceTargets(int width, int height) {
                                                        &g_state.traceUav))) {
     return false;
   }
+  D3D11_BUFFER_DESC accDesc{};
+  accDesc.ByteWidth = static_cast<UINT>(width) * static_cast<UINT>(height) * 16u;
+  accDesc.Usage = D3D11_USAGE_DEFAULT;
+  accDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+  accDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+  accDesc.StructureByteStride = 16u;
+  if (SUCCEEDED(g_state.device->CreateBuffer(&accDesc, nullptr, &g_state.cinematicAccumBuffer))) {
+    D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+    uavDesc.Format = DXGI_FORMAT_UNKNOWN;
+    uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    uavDesc.Buffer.FirstElement = 0;
+    uavDesc.Buffer.NumElements = static_cast<UINT>(width) * static_cast<UINT>(height);
+    g_state.device->CreateUnorderedAccessView(g_state.cinematicAccumBuffer, &uavDesc,
+                                              &g_state.cinematicAccumUav);
+  }
 #else
-  if (g_state.traceTexture && g_state.traceWidth == width && g_state.traceHeight == height) return true;
+  if (g_state.traceTexture && g_state.cinematicAccumTexture &&
+      g_state.traceWidth == width && g_state.traceHeight == height) return true;
   if (!glrender::allocate(g_state.traceTexture, width, height, GL_RGBA32F, g_state.error)) return false;
+  if (!glrender::allocate(g_state.cinematicAccumTexture, width, height, GL_RGBA32F, g_state.error)) return false;
 #endif
   g_state.traceWidth = width;
   g_state.traceHeight = height;
@@ -2028,8 +2080,12 @@ bool ensureTraceTargets(int width, int height) {
 constexpr int kVol3dBarH = 34;  // t79u: одна компактная строка иконок
 struct Vol3dPanel {
   bool visible = false;
-  int mode = 2;            // 0 MIP, 1 VR, 2 PET inverted MIP
-  int vrPreset = 0;        // 0 кости .. 4 кожа
+  static constexpr int kCinematicTargetSpp = 256;
+  int mode = 2;            // 0 MIP, 1 VR, 2 PET inverted MIP, 3 Cinematic
+  int vrPreset = 0;        // 0 кости .. 5 мозг
+  int cinematicSpp = 0;
+  std::uint64_t cinematicStateHash = 0;
+  std::uint32_t cinematicFrameSeed = 0;
   int mipMap = 1;          // colour map for regular MIP
   int petPreset = 0;       // 0 стандарт (p99.5), 1 контраст (p98), 2 мягкий (p99.9)
   bool autoSpin = false;
@@ -2050,6 +2106,7 @@ struct Vol3dPanel {
   RECT modePetRect{};
   RECT modeMipRect{};
   RECT modeVrRect{};
+  RECT modeCinRect{};
   RECT presetRect{};
   RECT rotateRect{};
   RECT frontRect{};
@@ -2257,6 +2314,176 @@ bool dispatchTrace(int mode, std::string& error) {
   if (!g_state.dispatch(g_state.traceShader, params, g_state.traceTexture, GL_RGBA32F,
                         outWidth, outHeight, error)) return false;
 #endif
+  g_state.traceDisplay = true;
+  return true;
+}
+
+std::uint64_t computeCinematicHash(int outWidth, int outHeight) {
+  std::uint64_t h = 14695981039346656037ULL;
+  auto mixU64 = [&](std::uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ULL;
+  };
+  auto mixF32 = [&](float v) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    mixU64(bits);
+  };
+  mixU64(static_cast<std::uint64_t>(outWidth));
+  mixU64(static_cast<std::uint64_t>(outHeight));
+  mixU64(static_cast<std::uint64_t>(g_state.volumeWidth));
+  mixU64(static_cast<std::uint64_t>(g_state.volumeHeight));
+  mixU64(static_cast<std::uint64_t>(g_state.volumeDepth));
+  mixU64(static_cast<std::uint64_t>(g_state.sliceCount));
+  mixU64(static_cast<std::uint64_t>(g_vol3d.vrPreset));
+  mixU64(g_vol3d.clipEnabled ? 1ULL : 0ULL);
+  mixU64(g_vol3d.cutMask.active() ? (1ULL + g_vol3d.cutMask.ops.size()) : 0ULL);
+  mixU64(g_vol3d.interacting ? 1ULL : 0ULL);
+  mixF32(static_cast<float>(g_state.mipYaw));
+  mixF32(static_cast<float>(g_state.mipPitch));
+  mixF32(static_cast<float>(g_state.mipZoom));
+  mixF32(g_state.windowWidth);
+  mixF32(g_state.windowLevel);
+  mixF32(static_cast<float>(g_state.vrOpacity));
+  for (int i = 0; i < 3; ++i) {
+    mixF32(g_vol3d.clipMin[i]);
+    mixF32(g_vol3d.clipMax[i]);
+  }
+  return h;
+}
+
+bool dispatchCinematic(std::string& error) {
+#ifdef _WIN32
+  if (!g_state.cinematicShader || !g_state.traceParams) {
+#else
+  if (!g_state.cinematicShader) {
+#endif
+    error = g_state.cinematicError.empty() ? "cinematic compute shader is not available"
+                                           : g_state.cinematicError;
+    return false;
+  }
+  if (!ensureVolume()) {
+    error = g_state.error;
+    return false;
+  }
+  const pet::DicomSeries& series = g_state.series;
+  int outWidth = std::clamp(g_state.volumeWidth, 64, 512);
+  int outHeight = std::clamp(g_state.volumeHeight, 64, 512);
+  if (g_vol3d.visible) {
+    int vw = 768, vh = 768;
+    if (g_state.window) {
+      RECT cr{};
+      GetClientRect(g_state.window, &cr);
+      vw = std::max<int>(cr.right - cr.left, 256);
+      vh = std::max<int>(cr.bottom - cr.top - 48 - kVol3dBarH, 256);
+    }
+    const int maxDim = g_vol3d.interacting ? 384 : 896;
+    const int curMax = std::max(vw, vh);
+    if (curMax > maxDim) {
+      vw = std::max(256, vw * maxDim / curMax);
+      vh = std::max(256, vh * maxDim / curMax);
+    }
+    outWidth = std::clamp((vw + 7) & ~7, 256, maxDim);
+    outHeight = std::clamp((vh + 7) & ~7, 256, maxDim);
+  }
+  if (!ensureTraceTargets(outWidth, outHeight)) {
+    error = "cinematic target allocation failed";
+    return false;
+  }
+#ifdef _WIN32
+  if (!g_state.cinematicAccumUav) {
+    error = "cinematic accumulation buffer unavailable";
+    return false;
+  }
+#endif
+
+  const std::uint64_t stateHash = computeCinematicHash(outWidth, outHeight);
+  if (stateHash != g_vol3d.cinematicStateHash) {
+    g_vol3d.cinematicSpp = 0;
+    g_vol3d.cinematicStateHash = stateHash;
+  }
+  const int sppThisPass =
+      g_vol3d.interacting ? 1 : std::min(4, Vol3dPanel::kCinematicTargetSpp - g_vol3d.cinematicSpp);
+  if (sppThisPass <= 0) {
+    g_state.traceDisplay = true;
+    return true;
+  }
+
+  pet_shader::TraceVolume volume;
+  volume.width = g_state.volumeWidth;
+  volume.height = g_state.volumeHeight;
+  volume.depth = g_state.volumeDepth;
+  volume.spacingX = series.columnSpacing > 0.0 ? series.columnSpacing : 1.0;
+  volume.spacingY = series.pixelSpacing > 0.0 ? series.pixelSpacing : 1.0;
+  volume.spacingZ = sliceSpacingMm();
+  for (int i = 0; i < 3; ++i) {
+    volume.rowDirection[i] = series.rowDirection[i];
+    volume.columnDirection[i] = series.columnDirection[i];
+    volume.normalDirection[i] = series.normalDirection[i];
+  }
+
+  pet_shader::TraceView view;
+  view.yawDegrees = g_state.mipYaw;
+  view.pitchDegrees = g_state.mipPitch;
+  view.zoom = g_state.mipZoom;
+  view.width = outWidth;
+  view.height = outHeight;
+  view.windowWidth = g_state.windowWidth;
+  view.windowLevel = g_state.windowLevel;
+  view.opacity = g_state.vrOpacity;
+  view.gamma = 1.4;
+  view.mode = 3;
+  view.vrPreset = g_vol3d.vrPreset;
+  vol3dEnsureCutMaskForVolume();
+  view.clipEnabled = g_vol3d.visible && g_vol3d.clipEnabled;
+  view.cutMaskEnabled = g_vol3d.visible && g_vol3d.cutMask.active();
+  view.clipMin[0] = g_vol3d.clipMin[0];
+  view.clipMin[1] = g_vol3d.clipMin[1];
+  view.clipMin[2] = g_vol3d.clipMin[2];
+  view.clipMax[0] = g_vol3d.clipMax[0];
+  view.clipMax[1] = g_vol3d.clipMax[1];
+  view.clipMax[2] = g_vol3d.clipMax[2];
+  view.quality = 1.0f;
+
+  pet_shader::TraceParams params{};
+  if (!pet_shader::buildTraceParams(volume, view, params)) {
+    error = "bad cinematic camera";
+    return false;
+  }
+  params.extra[1] = static_cast<float>(g_vol3d.cinematicSpp);
+  params.extra[2] = static_cast<float>(sppThisPass);
+  params.extra[3] = static_cast<float>(++g_vol3d.cinematicFrameSeed & 0xFFFFu);
+
+#ifdef _WIN32
+  g_state.context->UpdateSubresource(g_state.traceParams, 0, nullptr, &params, 0, 0);
+  g_state.context->CSSetShader(g_state.cinematicShader, nullptr, 0);
+  g_state.context->CSSetConstantBuffers(0, 1, &g_state.traceParams);
+  ID3D11ShaderResourceView* srvs[2] = {
+      g_state.volumeView, view.cutMaskEnabled ? g_state.cutMaskView : nullptr};
+  g_state.context->CSSetShaderResources(0, 2, srvs);
+  g_state.context->CSSetSamplers(0, 1, &g_state.sampler);
+  ID3D11UnorderedAccessView* uavs[2] = {g_state.traceUav, g_state.cinematicAccumUav};
+  g_state.context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+  g_state.context->Dispatch(static_cast<UINT>((outWidth + 7) / 8),
+                            static_cast<UINT>((outHeight + 7) / 8), 1);
+  ID3D11UnorderedAccessView* noUavs[2] = {nullptr, nullptr};
+  g_state.context->CSSetUnorderedAccessViews(0, 2, noUavs, nullptr);
+  ID3D11ShaderResourceView* noViews[2] = {nullptr, nullptr};
+  g_state.context->CSSetShaderResources(0, 2, noViews);
+  g_state.context->CSSetShader(nullptr, nullptr, 0);
+#else
+  static_assert(sizeof(params) == 11 * 16);
+  if (!g_state.dispatchCinematic(g_state.cinematicShader, params, g_state.traceTexture,
+                                 g_state.cinematicAccumTexture, outWidth, outHeight, error)) {
+    return false;
+  }
+#endif
+  if (g_vol3d.interacting) {
+    g_vol3d.cinematicSpp = 1;
+  } else {
+    g_vol3d.cinematicSpp = std::min(Vol3dPanel::kCinematicTargetSpp,
+                                    g_vol3d.cinematicSpp + sppThisPass);
+  }
   g_state.traceDisplay = true;
   return true;
 }
@@ -3935,6 +4162,7 @@ struct PaneSeries {
   GLuint volumeTexture = 0;
 #endif
   float windowWidth = 0.0f, windowLevel = 0.0f;
+  bool windowAuto = false;
   std::wstring title;
   SliceCache cache;
 };
@@ -4075,9 +4303,7 @@ void coregCapturePetPairForSubtract() {
 }
 
 
-void swapPaneSeries(int pane) {
-  if (pane < 0 || pane >= kMaxPanes) return;
-  PaneSeries& slot = g_paneSeries[pane];
+void swapBaseSeries(PaneSeries& slot) {
   std::swap(g_state.series, slot.series);
   std::swap(g_state.sliceCount, slot.sliceCount);
   std::swap(g_state.volumeVoxels, slot.volumeVoxels);
@@ -4090,6 +4316,7 @@ void swapPaneSeries(int pane) {
 #endif
   std::swap(g_state.windowWidth, slot.windowWidth);
   std::swap(g_state.windowLevel, slot.windowLevel);
+  std::swap(g_state.windowAuto, slot.windowAuto);
   std::swap(g_state.title, slot.title);
   std::swap(g_state.memoryVolume, slot.memoryVolume);
   std::swap(g_niftiSource, slot.niftiSource);
@@ -4098,6 +4325,11 @@ void swapPaneSeries(int pane) {
   // Кэш едет вместе с серией. Раньше он очищался при каждой смене панели,
   // и листание в нескольких окнах заново декодировало каждый срез.
   std::swap(g_state.cache, slot.cache);
+}
+
+void swapPaneSeries(int pane) {
+  if (pane < 0 || pane >= kMaxPanes) return;
+  swapBaseSeries(g_paneSeries[pane]);
 }
 
 void activatePaneSeries(int pane) {
@@ -4460,6 +4692,7 @@ struct WorkspaceTab {
   pet::ColourMap map = pet::ColourMap::Gray;
   int suvMode = 0;
   Pane panes[kMaxPanes]{};
+  PaneSeries baseSeries{};
   PaneSeries series[kMaxPanes]{};
   PaneFusion fusion[kMaxPanes]{};
   std::vector<Annotation> annotations;
@@ -4537,6 +4770,8 @@ void workspaceParkActiveSeries() {
 }
 
 void releaseTabResources(WorkspaceTab& tab) {
+  releaseVolumeTextures(tab.baseSeries);
+  tab.baseSeries = PaneSeries{};
   for (int i = 0; i < kMaxPanes; ++i) {
     releaseVolumeTextures(tab.series[i]);
     tab.series[i] = PaneSeries{};
@@ -4571,6 +4806,15 @@ void packLiveIntoTab(WorkspaceTab& tab) {
   tab.seriesPanelVisible = g_seriesPanel.visible;
   tab.map = g_state.map;
   tab.suvMode = g_state.suvMode;
+  {
+    // Park the tab's base g_state series (used by panes without a custom g_paneSeries slot)
+    // so module/3D tabs never clobber Просмотр's base volume, cache, or Window/Level.
+    PaneSeries blankBase{};
+    swapBaseSeries(blankBase);
+    std::swap(tab.baseSeries, blankBase);
+    releaseVolumeTextures(blankBase);
+    tab.baseSeries.loaded = true;
+  }
   for (int i = 0; i < kMaxPanes; ++i) {
     tab.panes[i] = g_panes[i];
     g_panes[i] = Pane{};
@@ -4629,6 +4873,12 @@ void unpackTabIntoLive(WorkspaceTab& tab) {
   g_seriesPanel.visible = tab.seriesPanelVisible;
   g_state.map = tab.map;
   g_state.suvMode = tab.suvMode;
+  if (tab.baseSeries.loaded) {
+    PaneSeries blankBase{};
+    std::swap(tab.baseSeries, blankBase);
+    swapBaseSeries(blankBase);
+    releaseVolumeTextures(blankBase);
+  }
   for (int i = 0; i < kMaxPanes; ++i) {
     g_panes[i] = tab.panes[i];
     PaneSeries blankS{};
@@ -4683,6 +4933,7 @@ void switchWorkspaceTab(int index) {
     g_vol3d.interacting = false;
   }
   ++g_frameEpoch;
+  for (int i = 0; i < kMaxPanes; ++i) g_paneDirty[i] = true;
   g_allPanesDirty = true;
   g_state.sliceDirty = true;
   if (g_state.window) InvalidateRect(g_state.window, nullptr, FALSE);
@@ -4788,6 +5039,37 @@ void vol3dApplyPetInvertWindow(int preset = 0) {
   g_state.windowAuto = true;
 }
 
+void vol3dApplyMrBrainWindow() {
+  if (g_state.volumeVoxels.empty()) ensureVolume();
+  std::vector<int> vals;
+  int maxVal = 0;
+  const std::size_t n = g_state.volumeVoxels.size();
+  const std::size_t step = std::max<std::size_t>(1, n / 250000);
+  vals.reserve(std::min<std::size_t>(n / step + 1, 260000));
+  for (std::size_t i = 0; i < n; i += step) {
+    const int v = static_cast<int>(g_state.volumeVoxels[i]);
+    if (v > maxVal) maxVal = v;
+  }
+  const int noiseFloor = std::max(1, maxVal / 25);
+  for (std::size_t i = 0; i < n; i += step) {
+    const int v = static_cast<int>(g_state.volumeVoxels[i]);
+    if (v > noiseFloor) vals.push_back(v);
+  }
+  if (vals.size() >= 32) {
+    std::sort(vals.begin(), vals.end());
+    const double p10 = static_cast<double>(vals[vals.size() * 10 / 100]);
+    const double p98 = static_cast<double>(vals[vals.size() * 98 / 100]);
+    const double span = std::max(p98 - p10, 10.0);
+    const double low = std::max(0.0, p10 - 0.12 * span);
+    const double high = std::max(p98, low + 10.0);
+    g_state.windowWidth = static_cast<float>(high - low);
+    g_state.windowLevel = static_cast<float>(0.5 * (low + high));
+    g_state.windowAuto = true;
+  } else {
+    applyVolumeWindow();
+  }
+}
+
 void vol3dApplySmartDefaults() {
   const std::string mod = g_state.series.modality;
   if (mod == "PT") {
@@ -4804,11 +5086,13 @@ void vol3dApplySmartDefaults() {
     g_vol3d.status = L"3D VR — Кости";
   } else {
     g_vol3d.mode = 1;
-    // MR: мягкие ткани, не «кожа» (на T1 skin TF даёт шум/статику).
-    g_vol3d.vrPreset = 2;
-    applyVolumeWindow();
-    g_vol3d.status = L"3D VR — Мягкие ткани";
+    // MR (T1 FSPGR / MPRAGE / BRAVO): dedicated Brain preset with normalized percentile W/L.
+    g_vol3d.vrPreset = 5;
+    vol3dApplyMrBrainWindow();
+    g_vol3d.status = L"3D VR — Мозг";
   }
+  g_vol3d.cinematicSpp = 0;
+  g_vol3d.cinematicStateHash = 0;
   g_vol3d.clipEnabled = false;
   g_vol3d.clipMin[0] = g_vol3d.clipMin[1] = g_vol3d.clipMin[2] = 0.f;
   g_vol3d.clipMax[0] = g_vol3d.clipMax[1] = g_vol3d.clipMax[2] = 1.f;
@@ -4831,7 +5115,7 @@ void vol3dSyncProjectionState() {
   g_state.fusionVisible = false;
   g_state.fusionDisplay = false;
   g_state.sliceIsColour = false;
-  if (g_vol3d.mode == 1) {
+  if (g_vol3d.mode == 1 || g_vol3d.mode == 3) {
     g_state.viewMode = 5;
   } else {
     g_state.viewMode = 4;
@@ -4848,18 +5132,35 @@ void vol3dSyncProjectionState() {
 
 void openVol3dWorkspace() {
   const std::wstring before = liveViewIsolationFingerprint();
-  // Snapshot the live series BEFORE tab switch packs «Просмотр» away.
-  // Module tabs start empty (occupied=false); without a copy the 3D viewport
-  // would render black while Просмотр still holds the volume.
+  // Ensure g_state holds the currently active pane's series before snapshotting.
+  if (g_activePane >= 0 && g_activePane < g_layout) {
+    activatePaneSeries(g_activePane);
+  }
   pet::DicomSeries seriesCopy = g_state.series;
-  std::vector<std::int16_t> voxelsCopy = g_state.volumeVoxels;
-  const int vw = g_state.volumeWidth;
-  const int vh = g_state.volumeHeight;
-  const int vd = g_state.volumeDepth;
+  const std::wstring titleCopy = g_state.title;
   const bool memVol = g_state.memoryVolume;
   const float ww = g_state.windowWidth;
   const float wl = g_state.windowLevel;
-  const int sliceCount = g_state.sliceCount;
+  const int sliceCount = g_state.sliceCount > 0 ? g_state.sliceCount
+                                                : static_cast<int>(seriesCopy.slices.size());
+  const int sliceIdxCopy = g_state.sliceIndex;
+  const std::size_t expectedVoxels =
+      (seriesCopy.width > 0 && seriesCopy.height > 0 && sliceCount > 0)
+          ? static_cast<std::size_t>(seriesCopy.width) *
+                static_cast<std::size_t>(seriesCopy.height) *
+                static_cast<std::size_t>(sliceCount)
+          : 0;
+  std::vector<std::int16_t> voxelsCopy;
+  int vw = 0, vh = 0, vd = 0;
+  if (memVol || (expectedVoxels > 0 && g_state.volumeVoxels.size() == expectedVoxels &&
+                 g_state.volumeWidth == seriesCopy.width &&
+                 g_state.volumeHeight == seriesCopy.height &&
+                 g_state.volumeDepth == sliceCount)) {
+    voxelsCopy = g_state.volumeVoxels;
+    vw = g_state.volumeWidth;
+    vh = g_state.volumeHeight;
+    vd = g_state.volumeDepth;
+  }
   const bool hadSeries = !seriesCopy.slices.empty() || memVol || !voxelsCopy.empty();
 
   openOrFocusModuleTab(L"3d", L"3D");
@@ -4868,21 +5169,33 @@ void openVol3dWorkspace() {
   setLayout(1, 1);
 
   if (hadSeries) {
-    g_state.series = seriesCopy;
+    // Drop any leftover pane slots and decoded slice cache from an earlier 3D session
+    // so ensureVolume() never mixes slices across series.
+    clearPaneSeries();
+    drainSlicePrefetch();
+    g_state.cache.clear();
+    releaseVolumeTextures(g_state);
+    g_state.series = std::move(seriesCopy);
     g_state.volumeVoxels = std::move(voxelsCopy);
     g_state.volumeWidth = vw;
     g_state.volumeHeight = vh;
     g_state.volumeDepth = vd;
     g_state.memoryVolume = memVol;
-    g_state.sliceCount = sliceCount > 0 ? sliceCount : (vd > 0 ? vd : static_cast<int>(seriesCopy.slices.size()));
+    g_state.sliceCount = sliceCount > 0 ? sliceCount
+                                        : (vd > 0 ? vd : static_cast<int>(g_state.series.slices.size()));
+    g_state.sliceIndex = std::clamp(sliceIdxCopy, 0, std::max(0, g_state.sliceCount - 1));
     g_state.windowWidth = ww;
     g_state.windowLevel = wl;
+    g_state.title = !titleCopy.empty()
+                        ? titleCopy
+                        : widen(g_state.series.description.empty() ? g_state.series.modality
+                                                                   : g_state.series.description);
     g_state.synthetic = false;
     g_activeSeriesPane = -1;
-    releaseVolumeTextures(g_state);
     if (!ensureVolume()) {
       g_vol3d.status = L"Нет объёма для 3D";
     }
+    if (g_state.window) updateTitle(g_state.window, 0.0);
   }
 
   // Clear any leftover pane-local fusion so renderOne never prefers colourView.
@@ -8703,7 +9016,7 @@ std::wstring overlaySignature(int width, int height, bool includeSlice = true) {
     s += mt->statusMsg; s += L'|';
   }
   // t79u: полоска 3D живёт в оверлее — hover/press/режим/пресеты должны её перерисовать.
-  add(g_vol3d.visible ? 1 : 0); add(g_vol3d.mode); add(g_vol3d.vrPreset);
+  add(g_vol3d.visible ? 1 : 0); add(g_vol3d.mode); add(g_vol3d.vrPreset); add(g_vol3d.cinematicSpp);
   add(g_vol3d.mipMap); add(g_vol3d.petPreset);
   add(g_vol3d.chromeHover); add(g_vol3d.chromePress);
   add(g_vol3d.autoSpin ? 1 : 0); add(g_vol3d.clipEnabled ? 1 : 0);
@@ -10991,14 +11304,17 @@ void renderOne(HWND window, const RECT& paneRect, int pane) {
     // 3D tab: mode 2 = PET inverted MIP; else classic MIP(0)/VR(1).
     int mode = g_state.viewMode == 5 ? 1 : 0;
     if (g_vol3d.visible) {
-      if (g_vol3d.mode == 2) mode = 2;
+      if (g_vol3d.mode == 3) mode = 3;
+      else if (g_vol3d.mode == 2) mode = 2;
       else if (g_vol3d.mode == 1) mode = 1;
       else mode = 0;
     }
     std::string error;
-    // Сначала видеокарта: она считает и MIP, и объёмный рендер. Процессорный
-    // путь остаётся на случай, когда compute-шейдер недоступен.
-    bool done = dispatchTrace(mode, error);
+    // Сначала видеокарта: она считает MIP, VR и Cinematic path tracing.
+    bool done = (mode == 3) ? dispatchCinematic(error) : dispatchTrace(mode, error);
+    if (mode == 3 && !done && g_vol3d.visible) {
+      g_vol3d.status = L"Cinematic требует GPU (compute shader недоступен)";
+    }
     // Under Wine, D3D11 CS often "succeeds" but leaves a cleared black UAV.
     // Prefer the CPU path for the 3D tab so MIP/VR are never a blank screen.
     if (done && g_vol3d.visible && runningOnWine()) {
@@ -11025,7 +11341,7 @@ void renderOne(HWND window, const RECT& paneRect, int pane) {
       } else if (!cpuError.empty()) {
         error = cpuError;
       }
-    } else if (mode == 1) {
+    } else if (mode == 1 || mode == 3) {
       std::vector<std::uint8_t> rgb;
       int width = 0;
       int height = 0;
@@ -17955,6 +18271,30 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     const COLORREF icon = frame(g_vol3d.modeVrRect, 3, x, kBtnW, g_vol3d.mode == 1);
     RECT& r = g_vol3d.modeVrRect;
     cube((r.left + r.right) / 2, (r.top + r.bottom) / 2 + 1, 0, true, icon);
+    x = r.right + 3;
+  }
+  // 15. Cinematic Rendering (Path Tracing): 4-лучевая искра студийного света.
+  {
+    const COLORREF icon = frame(g_vol3d.modeCinRect, 15, x, kBtnW, g_vol3d.mode == 3);
+    RECT& r = g_vol3d.modeCinRect;
+    const int cx = (r.left + r.right) / 2 - 1;
+    const int cy = (r.top + r.bottom) / 2 + 1;
+    const COLORREF starCol = (g_vol3d.mode == 3) ? RGB(255, 214, 110) : icon;
+    POINT star[8] = {
+        {cx, cy - 8}, {cx + 2, cy - 2}, {cx + 8, cy}, {cx + 2, cy + 2},
+        {cx, cy + 8}, {cx - 2, cy + 2}, {cx - 8, cy}, {cx - 2, cy - 2},
+    };
+    HBRUSH sb = CreateSolidBrush(starCol);
+    HPEN sp = stroke(starCol, 1);
+    HGDIOBJ ob = SelectObject(dc, sb);
+    HGDIOBJ op = SelectObject(dc, sp);
+    Polygon(dc, star, 8);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(sb);
+    DeleteObject(sp);
+    line(cx + 6, cy - 8, cx + 6, cy - 4, starCol, 1);
+    line(cx + 4, cy - 6, cx + 8, cy - 6, starCol, 1);
     x = r.right + 9;
   }
   // Разделитель групп.
@@ -17970,11 +18310,12 @@ void drawVol3dPanel(HDC dc, int width, int height) {
   std::wstring presetTip;
   {
     const wchar_t* badge = L"Серая";
-    if (g_vol3d.mode == 1) {
-      static const wchar_t* kP[5] = {L"Кости", L"Ангио", L"Мягк", L"Лёгк", L"Кожа"};
-      static const wchar_t* kPN[5] = {L"Кости", L"Ангио", L"Мягкие ткани", L"Лёгкие", L"Кожа"};
-      badge = kP[std::clamp(g_vol3d.vrPreset, 0, 4)];
-      presetTip = std::wstring(L"Пресет VR: ") + kPN[std::clamp(g_vol3d.vrPreset, 0, 4)];
+    if (g_vol3d.mode == 1 || g_vol3d.mode == 3) {
+      static const wchar_t* kP[6] = {L"Кости", L"Ангио", L"Мягк", L"Лёгк", L"Кожа", L"Мозг"};
+      static const wchar_t* kPN[6] = {L"Кости", L"Ангио", L"Мягкие ткани", L"Лёгкие", L"Кожа", L"Мозг"};
+      const int idxP = std::clamp(g_vol3d.vrPreset, 0, 5);
+      badge = kP[idxP];
+      presetTip = std::wstring(g_vol3d.mode == 3 ? L"Пресет Cinematic: " : L"Пресет VR: ") + kPN[idxP];
     } else if (g_vol3d.mode == 0) {
       static const wchar_t* kM[3] = {L"Серая", L"Iron", L"Радуга"};
       static const wchar_t* kMN[3] = {L"Серая", L"Hot Iron", L"Радуга"};
@@ -18125,6 +18466,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     case 1: right = L"ПЭТ Инверсия"; break;
     case 2: right = L"MIP"; break;
     case 3: right = L"3D VR"; break;
+    case 15: right = L"Cinematic (трассировка путей)"; break;
     case 4: right = presetTip; break;
     case 11: right = L"Вращение 3D (R)"; break;
     case 5: right = L"Вид спереди"; break;
@@ -18141,9 +18483,20 @@ void drawVol3dPanel(HDC dc, int width, int height) {
   const bool tip = !right.empty();
   if (!tip) {
     wchar_t hud[256];
-    const wchar_t* modeName = g_vol3d.mode == 2 ? L"ПЭТ инверсия" : (g_vol3d.mode == 1 ? L"VR" : L"MIP");
-    swprintf(hud, 256, L"%ls · W/L %.0f/%.0f · yaw %.0f°",
-             modeName, g_state.windowWidth, g_state.windowLevel, g_state.mipYaw);
+    if (g_vol3d.mode == 3) {
+      if (g_vol3d.cinematicSpp >= Vol3dPanel::kCinematicTargetSpp) {
+        swprintf(hud, 256, L"CINEMATIC · COMPLETE (%d spp) · W/L %.0f/%.0f",
+                 Vol3dPanel::kCinematicTargetSpp, g_state.windowWidth, g_state.windowLevel);
+      } else {
+        swprintf(hud, 256, L"CINEMATIC · %d/%d spp · W/L %.0f/%.0f",
+                 g_vol3d.cinematicSpp, Vol3dPanel::kCinematicTargetSpp,
+                 g_state.windowWidth, g_state.windowLevel);
+      }
+    } else {
+      const wchar_t* modeName = g_vol3d.mode == 2 ? L"ПЭТ инверсия" : (g_vol3d.mode == 1 ? L"VR" : L"MIP");
+      swprintf(hud, 256, L"%ls · W/L %.0f/%.0f · yaw %.0f°",
+               modeName, g_state.windowWidth, g_state.windowLevel, g_state.mipYaw);
+    }
     right = hud;
   }
   g_vol3d.statusRect = RECT{x + 10, top0, width - 12, top0 + barH - 1};
@@ -18159,6 +18512,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
       case 1: hr = &g_vol3d.modePetRect; break;
       case 2: hr = &g_vol3d.modeMipRect; break;
       case 3: hr = &g_vol3d.modeVrRect; break;
+      case 15: hr = &g_vol3d.modeCinRect; break;
       case 4: hr = &g_vol3d.presetRect; break;
       case 11: hr = &g_vol3d.rotateRect; break;
       case 5: hr = &g_vol3d.frontRect; break;
@@ -18279,6 +18633,7 @@ int vol3dChromeHitId(int x, int y) {
   if (inside(g_vol3d.modePetRect, x, y)) return 1;
   if (inside(g_vol3d.modeMipRect, x, y)) return 2;
   if (inside(g_vol3d.modeVrRect, x, y)) return 3;
+  if (inside(g_vol3d.modeCinRect, x, y)) return 15;
   if (inside(g_vol3d.presetRect, x, y)) return 4;
   if (inside(g_vol3d.rotateRect, x, y)) return 11;
   if (inside(g_vol3d.frontRect, x, y)) return 5;
@@ -18311,13 +18666,22 @@ bool handleVol3dPanelClick(int x, int y) {
       g_vol3d.mode = 1;
       g_vol3d.status = L"3D VR";
       break;
+    case 15:
+      g_vol3d.mode = 3;
+      g_vol3d.cinematicSpp = 0;
+      g_vol3d.cinematicStateHash = 0;
+      g_vol3d.status = L"Cinematic (трассировка путей)";
+      break;
     case 4:
-      if (g_vol3d.mode == 1) {
-        g_vol3d.vrPreset = (g_vol3d.vrPreset + 1) % 5;
+      if (g_vol3d.mode == 1 || g_vol3d.mode == 3) {
+        g_vol3d.vrPreset = (g_vol3d.vrPreset + 1) % 6;
+        g_vol3d.cinematicSpp = 0;
         if (g_state.series.modality == "CT") {
           const auto def = pet::vrPresetDefaultWindow(g_vol3d.vrPreset);
           g_state.windowWidth = static_cast<float>(def.width);
           g_state.windowLevel = static_cast<float>(def.level);
+        } else if (g_vol3d.vrPreset == 5) {
+          vol3dApplyMrBrainWindow();
         }
       }
       else if (g_vol3d.mode == 0) g_vol3d.mipMap = (g_vol3d.mipMap + 1) % 3;
@@ -18363,6 +18727,7 @@ bool handleVol3dPanelClick(int x, int y) {
       break;
     case 8:
       g_vol3d.autoSpin = !g_vol3d.autoSpin;
+      if (!g_vol3d.autoSpin) g_vol3d.interacting = false;
       break;
     case 9:
       g_vol3d.clipEnabled = !g_vol3d.clipEnabled;
@@ -24706,6 +25071,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
       g_state.mipYaw += 1.2;
       if (g_state.mipYaw >= 360.0) g_state.mipYaw -= 360.0;
       g_vol3d.interacting = true;  // keep interactive quality while spinning
+      g_state.sliceDirty = true;
+      g_allPanesDirty = true;
+    } else if (g_vol3d.visible && g_vol3d.mode == 3 && !g_vol3d.interacting &&
+               g_vol3d.cinematicSpp > 0 && g_vol3d.cinematicSpp < Vol3dPanel::kCinematicTargetSpp &&
+               g_state.cinematicShader) {
       g_state.sliceDirty = true;
       g_allPanesDirty = true;
     }

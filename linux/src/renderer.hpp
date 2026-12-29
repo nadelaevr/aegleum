@@ -160,21 +160,21 @@ void copyFrame(GLuint src, GLuint dst, int width, int height) {
 
 struct State {
   GLuint vao = 0, paramsBuffer = 0;
-  GLuint imageShader = 0, surfaceShader = 0, mprShader = 0, traceShader = 0;
+  GLuint imageShader = 0, surfaceShader = 0, mprShader = 0, traceShader = 0, cinematicShader = 0;
   GLuint volumeTexture = 0, cutMaskTexture = 0, sliceTexture = 0, colourTexture = 0;
-  GLuint mprTexture = 0, traceTexture = 0;
+  GLuint mprTexture = 0, traceTexture = 0, cinematicAccumTexture = 0;
   GLuint panelTexture = 0, overlayTexture = 0, frameTexture = 0;
   Target renderTarget;
 
   void release() {
     glUseProgram(0);
-    for (GLuint p : {imageShader, surfaceShader, mprShader, traceShader}) {
+    for (GLuint p : {imageShader, surfaceShader, mprShader, traceShader, cinematicShader}) {
       if (p) glDeleteProgram(p);
     }
     glDeleteVertexArrays(1, &vao);
     glDeleteBuffers(1, &paramsBuffer);
     GLuint textures[] = {volumeTexture, cutMaskTexture, sliceTexture, colourTexture, mprTexture,
-                         traceTexture, panelTexture, overlayTexture, frameTexture};
+                         traceTexture, cinematicAccumTexture, panelTexture, overlayTexture, frameTexture};
     glDeleteTextures(sizeof(textures) / sizeof(GLuint), textures);
     renderTarget.release();
     *this = {};
@@ -195,6 +195,8 @@ struct State {
       release();
       return false;
     }
+    std::string cinErr;
+    cinematicShader = program("cinematic", GL_COMPUTE_SHADER, cinematicSource, cinErr);
     return true;
   }
 
@@ -221,6 +223,25 @@ struct State {
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT |
                     GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
     return check("compute dispatch", error);
+  }
+
+  template <typename Params>
+  bool dispatchCinematic(GLuint shader, const Params& params, GLuint outputTex, GLuint accumTex,
+                         int width, int height, std::string& error) const {
+    glUseProgram(shader);
+    setParams(params);
+    bind(GL_TEXTURE_3D, volumeTexture);
+    if (cutMaskTexture) {
+      glActiveTexture(GL_TEXTURE1);
+      glBindTexture(GL_TEXTURE_3D, cutMaskTexture);
+      glActiveTexture(GL_TEXTURE0);
+    }
+    glBindImageTexture(0, outputTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
+    glBindImageTexture(1, accumTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
+    glDispatchCompute((width + 7) / 8, (height + 7) / 8, 1);
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT |
+                    GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+    return check("cinematic dispatch", error);
   }
 
   void draw(GLuint shader, GLuint texture, int mode, int x, int y, int w, int h) const {
