@@ -78,6 +78,7 @@
 #include "voi_mask.hpp"
 #include "zip_extract.hpp"
 #include "panel_icons.hpp"
+#include "ui_tokens.hpp"
 #include "dicom_net.hpp"
 #include "dicom_export.hpp"
 #include "tool_host.hpp"
@@ -2281,7 +2282,7 @@ bool dispatchTrace(int mode, std::string& error) {
       RECT cr{};
       GetClientRect(g_state.window, &cr);
       const int cw = std::max<int>(cr.right - cr.left, 256);
-      const int ch = std::max<int>(cr.bottom - cr.top - 48 - kVol3dBarH, 256);
+      const int ch = std::max<int>(cr.bottom - cr.top - 48, 256);
       vw = cw;
       vh = ch;
     }
@@ -2430,7 +2431,7 @@ bool dispatchCinematic(std::string& error) {
       RECT cr{};
       GetClientRect(g_state.window, &cr);
       vw = std::max<int>(cr.right - cr.left, 256);
-      vh = std::max<int>(cr.bottom - cr.top - 48 - kVol3dBarH, 256);
+      vh = std::max<int>(cr.bottom - cr.top - 48, 256);
     }
     const int maxDim = g_vol3d.interacting ? 384 : 1024;
     const int curMax = std::max(vw, vh);
@@ -4804,7 +4805,7 @@ int contentTopY() {
     const WorkspaceTab& tab = g_tabs[static_cast<std::size_t>(g_activeTab)];
     if (tab.id == L"coreg" && g_coreg.visible)
       y += g_coreg.compact ? kCoregBarCompact : kCoregBarSetup;
-    if (tab.id == L"3d" && g_vol3d.visible) y += kVol3dBarH;
+    // 3D toolbar floats at bottom of viewport — reclaim full top height.
     if (isModuleResultTabId(tab.id)) y += 38;
   }
   return y;
@@ -5318,10 +5319,10 @@ void drawWorkspaceTabs(HDC dc, int width, int height) {
   const int top = kPanelHeight;
   const int bottom = top + kTabBarHeight;
   RECT bar{0, top, width, bottom};
-  HBRUSH bg = CreateSolidBrush(RGB(18, 22, 30));
+  HBRUSH bg = CreateSolidBrush(ui_tokens::kChromeBg);
   FillRect(dc, &bar, bg);
   DeleteObject(bg);
-  HPEN edge = CreatePen(PS_SOLID, 1, RGB(50, 62, 82));
+  HPEN edge = CreatePen(PS_SOLID, 1, ui_tokens::kBorderSubtle);
   HGDIOBJ oldPen = SelectObject(dc, edge);
   MoveToEx(dc, 0, bottom - 1, nullptr);
   LineTo(dc, width, bottom - 1);
@@ -5329,41 +5330,45 @@ void drawWorkspaceTabs(HDC dc, int width, int height) {
   DeleteObject(edge);
 
   SetBkMode(dc, TRANSPARENT);
-  int x = 8;
+  int x = 10;
   for (int i = 0; i < static_cast<int>(g_tabs.size()); ++i) {
     WorkspaceTab& tab = g_tabs[static_cast<std::size_t>(i)];
     const bool active = (i == g_activeTab);
     const bool hover = (i == g_tabHover);
     const bool press = (i == g_tabPress);
-    const int textW = static_cast<int>(tab.title.size()) * 8 + 24;
-    const int w = std::clamp(textW, 100, 180) + (tab.closable ? 22 : 0);
-    tab.tabRect = RECT{x, top + 3, x + w, bottom - 2};
-    COLORREF fill = active ? RGB(36, 52, 78) : (press ? RGB(20, 28, 40) : (hover ? RGB(32, 42, 58) : RGB(24, 30, 40)));
-    HBRUSH br = CreateSolidBrush(fill);
-    FillRect(dc, &tab.tabRect, br);
-    DeleteObject(br);
-    if (active || press || hover) {
-      HPEN pen = CreatePen(PS_SOLID, active || press ? 2 : 1,
-                           press ? RGB(140, 190, 255) : (active ? RGB(70, 150, 230) : RGB(80, 110, 150)));
+    const int textW = static_cast<int>(tab.title.size()) * 8 + 26;
+    const int w = std::clamp(textW, 96, 184) + (tab.closable ? 22 : 0);
+    tab.tabRect = RECT{x, top + 2, x + w, bottom - 3};
+    const COLORREF fill = active
+                              ? ui_tokens::kAccentActiveFill
+                              : (press ? ui_tokens::kSurfacePress
+                                       : (hover ? ui_tokens::kSurfaceHover : ui_tokens::kSurfacePill));
+    const COLORREF border = active
+                                ? ui_tokens::kAccent
+                                : (hover ? ui_tokens::kBorderHover : ui_tokens::kBorderSubtle);
+    ui_tokens::drawRoundedBox(dc, tab.tabRect, 6, fill, border, 1);
+    if (active) {
+      HPEN pen = CreatePen(PS_SOLID, 2, ui_tokens::kAccent);
       HGDIOBJ op = SelectObject(dc, pen);
-      MoveToEx(dc, tab.tabRect.left, tab.tabRect.bottom - 1, nullptr);
-      LineTo(dc, tab.tabRect.right, tab.tabRect.bottom - 1);
+      MoveToEx(dc, tab.tabRect.left + 8, tab.tabRect.bottom - 1, nullptr);
+      LineTo(dc, tab.tabRect.right - 8, tab.tabRect.bottom - 1);
       SelectObject(dc, op);
       DeleteObject(pen);
     }
-    SetTextColor(dc, active || press ? RGB(230, 238, 250) : (hover ? RGB(200, 215, 235) : RGB(150, 165, 185)));
+    SetTextColor(dc, active || press ? ui_tokens::kTextPrimary
+                                     : (hover ? ui_tokens::kTextPrimary : ui_tokens::kTextSecondary));
     RECT tr = tab.tabRect;
     if (tab.closable) tr.right -= 20;
     DrawTextW(dc, tab.title.c_str(), -1, &tr,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     if (tab.closable) {
-      tab.closeRect = RECT{tab.tabRect.right - 20, tab.tabRect.top + 4, tab.tabRect.right - 4,
-                           tab.tabRect.bottom - 4};
-      SetTextColor(dc, RGB(180, 190, 205));
+      tab.closeRect = RECT{tab.tabRect.right - 20, tab.tabRect.top + 3, tab.tabRect.right - 4,
+                           tab.tabRect.bottom - 3};
+      SetTextColor(dc, active ? ui_tokens::kTextPrimary : ui_tokens::kTextMuted);
       DrawTextW(dc, L"×", -1, &tab.closeRect,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
-    x += w + 4;
+    x += w + 6;
   }
 }
 
@@ -6069,6 +6074,82 @@ inline void drawDropdownChevron(HDC dc, int tipX, int tipY, COLORREF colour) {
   }
 }
 
+inline void drawCustomFusionIcon(HDC dc, int left, int top, bool active, bool disabled) {
+  GdiFlush();
+  const float boost = active ? 1.12f : (disabled ? 0.50f : 1.0f);
+  auto cl = [&](int v) { return std::clamp(static_cast<int>(v * boost), 0, 255); };
+  // Left circle: cool ice-blue, Right circle: soft violet, Overlap: warm amber glow
+  const int c1r = cl(96),  c1g = cl(186), c1b = cl(245);
+  const int c2r = cl(168), c2g = cl(138), c2b = cl(246);
+  const int ovr = cl(242), ovg = cl(188), ovb = cl(86);
+  for (int y = 0; y < kPanelIconSize; ++y) {
+    for (int x = 0; x < kPanelIconSize; ++x) {
+      int sr = 0, sg = 0, sb = 0, cov = 0;
+      for (int sy = 0; sy < 4; ++sy) {
+        for (int sx = 0; sx < 4; ++sx) {
+          const float px = x + (sx + 0.5f) * 0.25f;
+          const float py = y + (sy + 0.5f) * 0.25f;
+          const float d1 = std::hypot(px - 9.0f, py - 12.0f);
+          const float d2 = std::hypot(px - 15.0f, py - 12.0f);
+          const bool in1 = d1 <= 6.2f;
+          const bool in2 = d2 <= 6.2f;
+          const bool ring1 = std::fabs(d1 - 5.4f) <= 0.95f;
+          const bool ring2 = std::fabs(d2 - 5.4f) <= 0.95f;
+          if (in1 && in2) {
+            sr += ovr; sg += ovg; sb += ovb; ++cov;
+          } else if (ring1) {
+            sr += c1r; sg += c1g; sb += c1b; ++cov;
+          } else if (ring2) {
+            sr += c2r; sg += c2g; sb += c2b; ++cov;
+          }
+        }
+      }
+      if (cov > 0) blendPixel(dc, left + x, top + y, sr / cov, sg / cov, sb / cov, (cov * 255 + 8) / 16);
+    }
+  }
+}
+
+inline void drawCustomModulesIcon(HDC dc, int left, int top, bool active, bool disabled) {
+  GdiFlush();
+  const float boost = active ? 1.12f : (disabled ? 0.50f : 1.0f);
+  auto cl = [&](int v) { return std::clamp(static_cast<int>(v * boost), 0, 255); };
+  // 4 modular rounded tiles: 3 neutral silver-slate + top-right soft coral-rose spark tile
+  const int nr = cl(196), ng = cl(206), nb = cl(220);
+  const int ar = cl(238), ag = cl(132), ab = cl(148);
+  auto inRoundBox = [](float px, float py, float x0, float y0, float x1, float y1, float r) {
+    const float cx = std::clamp(px, x0 + r, x1 - r);
+    const float cy = std::clamp(py, y0 + r, y1 - r);
+    return std::hypot(px - cx, py - cy) <= r;
+  };
+  for (int y = 0; y < kPanelIconSize; ++y) {
+    for (int x = 0; x < kPanelIconSize; ++x) {
+      int sr = 0, sg = 0, sb = 0, cov = 0;
+      for (int sy = 0; sy < 4; ++sy) {
+        for (int sx = 0; sx < 4; ++sx) {
+          const float px = x + (sx + 0.5f) * 0.25f;
+          const float py = y + (sy + 0.5f) * 0.25f;
+          const bool tl = inRoundBox(px, py, 4.0f, 4.0f, 10.6f, 10.6f, 1.8f);
+          const bool bl = inRoundBox(px, py, 4.0f, 13.4f, 10.6f, 20.0f, 1.8f);
+          const bool br = inRoundBox(px, py, 13.4f, 13.4f, 20.0f, 20.0f, 1.8f);
+          const bool tr = inRoundBox(px, py, 13.8f, 3.6f, 20.4f, 10.2f, 2.2f);
+          if (tr) {
+            sr += ar; sg += ag; sb += ab; ++cov;
+          } else if (tl || bl || br) {
+            const bool hollow =
+                inRoundBox(px, py, 5.5f, 5.5f, 9.1f, 9.1f, 0.7f) ||
+                inRoundBox(px, py, 5.5f, 14.9f, 9.1f, 18.5f, 0.7f) ||
+                inRoundBox(px, py, 14.9f, 14.9f, 18.5f, 18.5f, 0.7f);
+            if (!hollow) {
+              sr += nr; sg += ng; sb += nb; ++cov;
+            }
+          }
+        }
+      }
+      if (cov > 0) blendPixel(dc, left + x, top + y, sr / cov, sg / cov, sb / cov, (cov * 255 + 8) / 16);
+    }
+  }
+}
+
 void drawIcon(HDC dc, const RECT& rect, int action, COLORREF colour, bool active = false, bool disabled = false) {
   GdiFlush();  // перед прямой записью в биты DIB
   const int cx = (rect.left + rect.right) / 2;
@@ -6077,6 +6158,14 @@ void drawIcon(HDC dc, const RECT& rect, int action, COLORREF colour, bool active
   const int top = cy - kPanelIconSize / 2;
   if (action == kActionVr) {
     drawCustomVrCube(dc, left, top, active, disabled);
+    return;
+  }
+  if (action == kActionFusion) {
+    drawCustomFusionIcon(dc, left, top, active, disabled);
+    return;
+  }
+  if (action == kActionTools) {
+    drawCustomModulesIcon(dc, left, top, active, disabled);
     return;
   }
   if (action == kActionMip) {
@@ -6145,8 +6234,8 @@ void drawPanelStatus(int width) {
   GetTextExtentPoint32W(dc, status.c_str(), static_cast<int>(status.size()), &statusSize);
   const int statusLeft = g_panelButtonsRight + 14;
   if (statusLeft + statusSize.cx + 10 < width) {
-    SetTextColor(dc, RGB(150, 158, 170));
-    RECT statusRect{statusLeft, 0, width - 12, kPanelHeight};
+    SetTextColor(dc, ui_tokens::kTextSecondary);
+    RECT statusRect{statusLeft, 0, width - 14, kPanelHeight};
     DrawTextW(dc, status.c_str(), -1, &statusRect, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
   }
   SelectObject(dc, oldFont);
@@ -6155,44 +6244,107 @@ void drawPanelStatus(int width) {
   g_panelStatusWidth = width;
 }
 
+inline COLORREF panelActionSemanticTint(int action) {
+  switch (action) {
+    case kActionVr:
+    case kActionMip:
+      return ui_tokens::kTint3d;
+    case kActionRuler:
+    case kActionRoi:
+    case kActionVoi:
+    case kActionThreshold:
+    case kActionArea:
+    case kActionAngle:
+    case kActionArrow:
+    case kActionPencil:
+      return ui_tokens::kTintMeasure;
+    case kActionFusion:
+    case kActionMap:
+    case kActionAutoWindow:
+    case kActionInvert:
+    case kActionTransform:
+      return ui_tokens::kTintFusion;
+    case kActionTools:
+    case kActionAnalyze:
+      return ui_tokens::kTintModules;
+    case kActionOpen:
+    case kActionPacs:
+    case kActionExport:
+    case kActionNewWindow:
+      return ui_tokens::kTintNetwork;
+    default:
+      return ui_tokens::kTintView;
+  }
+}
+
 void buildPanel(int width) {
   if (!ensurePanelSurface(width)) return;
   HDC dc = g_state.panelDc;
 
   RECT full{0, 0, width, kPanelHeight};
-  HBRUSH background = CreateSolidBrush(RGB(24, 26, 30));
+  HBRUSH background = CreateSolidBrush(ui_tokens::kChromeBg);
   FillRect(dc, &full, background);
   DeleteObject(background);
 
-  // Тонкая линия по нижнему краю: отделяет панель от изображения.
+  // Subtle 1px bottom hairline separating chrome from canvas/tabs.
   RECT edge{0, kPanelHeight - 1, width, kPanelHeight};
-  HBRUSH edgeBrush = CreateSolidBrush(RGB(48, 52, 58));
+  HBRUSH edgeBrush = CreateSolidBrush(ui_tokens::kBorderHairline);
   FillRect(dc, &edge, edgeBrush);
   DeleteObject(edgeBrush);
 
   HGDIOBJ oldFont = SelectObject(dc, g_state.panelFont);
   SetBkMode(dc, TRANSPARENT);
 
-  // Кнопки-иконки 38×38 без подписей, как в настольных вьюерах: текст
-  // показывается подсказкой в строке состояния при наведении.
-  const int kButton = width < 1340 ? 34 : 38;
+  // Obsidian Studio grouped rounded pill clusters.
+  const int kButton = width < 1380 ? 32 : 34;
+  const int kGap = 2;
+  const int kClusterPadX = 3;
+  const int kClusterGap = 6;
   const int top = (kPanelHeight - 1 - kButton) / 2;
+
+  // First pass: lay out button rects and collect cluster bounds.
+  struct ClusterSpan { int left = 0; int right = 0; };
+  std::vector<ClusterSpan> clusters;
   int x = 8;
+  bool inCluster = false;
+  ClusterSpan curSpan{};
   for (int i = 0; i < kActionCount; ++i) {
     PanelButton& button = g_panelButtons[i];
     if (button.hidden) {
       button.rect = RECT{0, 0, 0, 0};
       continue;
     }
-    if (button.separatorBefore) {
-      RECT divider{x + 3, top + 7, x + 4, top + kButton - 7};
-      HBRUSH brush = CreateSolidBrush(RGB(58, 62, 70));
-      FillRect(dc, &divider, brush);
-      DeleteObject(brush);
-      x += 10;
+    if (button.separatorBefore && inCluster) {
+      curSpan.right = x - kGap + kClusterPadX;
+      clusters.push_back(curSpan);
+      x = curSpan.right + kClusterGap;
+      inCluster = false;
     }
-    RECT rect{x, top, x + kButton, top + kButton};
-    button.rect = rect;
+    if (!inCluster) {
+      curSpan.left = x;
+      x += kClusterPadX;
+      inCluster = true;
+    }
+    button.rect = RECT{x, top, x + kButton, top + kButton};
+    x = button.rect.right + kGap;
+  }
+  if (inCluster) {
+    curSpan.right = x - kGap + kClusterPadX;
+    clusters.push_back(curSpan);
+    x = curSpan.right + 4;
+  }
+
+  // Draw rounded pill containers for each cluster.
+  for (const ClusterSpan& sp : clusters) {
+    RECT pill{sp.left, top - 3, sp.right, top + kButton + 3};
+    ui_tokens::drawRoundedBox(dc, pill, 8, ui_tokens::kSurfacePill, ui_tokens::kBorderSubtle, 1);
+  }
+
+  // Second pass: draw buttons with calm tinted active states and semantic icon accents.
+  for (int i = 0; i < kActionCount; ++i) {
+    PanelButton& button = g_panelButtons[i];
+    if (button.hidden) continue;
+    const RECT& rect = button.rect;
 
     // t79u: в 3D-вкладке AX/COR/SAG выключены — клик ломал 3D-объём.
     const bool disabled = g_vol3d.visible &&
@@ -6201,42 +6353,52 @@ void buildPanel(int width) {
     const bool active = !disabled && panelActionActive(button.action);
     const bool hovered = !disabled && g_state.panelHover == i;
     const bool pressed = !disabled && g_state.panelPress == i;
-    COLORREF fill = RGB(24, 26, 30);
-    COLORREF icon = disabled ? RGB(78, 84, 94) : RGB(198, 206, 218);
+
+    const COLORREF tint = panelActionSemanticTint(button.action);
+    COLORREF fill = CLR_INVALID;
+    COLORREF ring = CLR_INVALID;
+    // Subtle resting semantic tint (38% blend from neutral silver toward semantic accent)
+    COLORREF icon = disabled
+                        ? ui_tokens::kTextDisabled
+                        : ui_tokens::mixColor(RGB(192, 200, 212), tint, 96);
+
     if (pressed) {
-      // t77u: мгновенный «утопленный» отклик на ЛКМ.
-      fill = active ? RGB(28, 72, 150) : RGB(18, 22, 30);
-      icon = RGB(255, 255, 255);
+      fill = active ? ui_tokens::kAccentPressFill : ui_tokens::kSurfacePress;
+      ring = ui_tokens::kAccentBright;
+      icon = ui_tokens::kTextPrimary;
     } else if (active) {
-      // Режимы синхронизации отличаются цветом: «по плоскости» — синий,
-      // «все окна» — зелёный. Раньше обе были одинаково синими.
-      fill = (button.action == kActionSync && g_syncMode == 2) ? RGB(38, 150, 96)
-                                                              : RGB(52, 116, 214);
-      icon = RGB(255, 255, 255);
-    } else if (hovered) {
-      fill = RGB(52, 57, 66);
-      icon = RGB(238, 242, 248);
-    }
-    if (active || hovered || pressed) {
-      HBRUSH brush = CreateSolidBrush(fill);
-      HGDIOBJ previous = SelectObject(dc, brush);
-      HGDIOBJ previousPen = SelectObject(dc, GetStockObject(NULL_PEN));
-      const int inset = pressed ? 1 : 0;
-      RoundRect(dc, rect.left + inset, rect.top + inset, rect.right - inset,
-                rect.bottom - inset, 7, 7);
-      if (pressed || hovered) {
-        HPEN edge = CreatePen(PS_SOLID, pressed ? 2 : 1,
-                              pressed ? RGB(140, 190, 255) : RGB(90, 110, 140));
-        HGDIOBJ prevEdge = SelectObject(dc, edge);
-        HGDIOBJ nullBr = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, 7, 7);
-        SelectObject(dc, nullBr);
-        SelectObject(dc, prevEdge);
-        DeleteObject(edge);
+      if (button.action == kActionSync && g_syncMode == 2) {
+        fill = ui_tokens::kEmeraldFill;
+        ring = ui_tokens::kEmeraldRing;
+        icon = ui_tokens::kTintMeasure;
+      } else if (button.action == kActionVr || button.action == kActionMip) {
+        fill = ui_tokens::kAmberFill;
+        ring = ui_tokens::kAmberRing;
+        icon = ui_tokens::kTint3d;
+      } else if (button.action == kActionFusion || button.action == kActionMap ||
+                 button.action == kActionInvert) {
+        fill = ui_tokens::kVioletFill;
+        ring = ui_tokens::kVioletRing;
+        icon = ui_tokens::kTintFusion;
+      } else if (button.action == kActionTools || button.action == kActionAnalyze) {
+        fill = ui_tokens::kRoseFill;
+        ring = ui_tokens::kRoseRing;
+        icon = ui_tokens::kTintModules;
+      } else {
+        fill = ui_tokens::kAccentActiveFill;
+        ring = ui_tokens::kAccent;
+        icon = ui_tokens::kAccentBright;
       }
-      SelectObject(dc, previousPen);
-      SelectObject(dc, previous);
-      DeleteObject(brush);
+    } else if (hovered) {
+      fill = ui_tokens::kSurfaceHover;
+      ring = ui_tokens::kBorderHover;
+      icon = ui_tokens::mixColor(ui_tokens::kTextPrimary, tint, 115);
+    }
+
+    if (fill != CLR_INVALID) {
+      const int inset = pressed ? 1 : 0;
+      RECT br{rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset};
+      ui_tokens::drawRoundedBox(dc, br, 6, fill, ring, 1);
     }
     if (button.action == kActionLanguage) {
       // Компактный бейдж текущего языка; клик переключает EN ↔ RU.
@@ -6270,10 +6432,9 @@ void buildPanel(int width) {
     if (button.action == kActionSync && g_syncMode != 0) {
       const wchar_t* mode = g_syncMode == 2 ? L"2" : L"1";
       RECT badge{rect.left, rect.top - 1, rect.right - 3, rect.bottom - 2};
-      SetTextColor(dc, RGB(255, 255, 255));
+      SetTextColor(dc, g_syncMode == 2 ? ui_tokens::kTintMeasure : ui_tokens::kAccentBright);
       DrawTextW(dc, mode, -1, &badge, DT_RIGHT | DT_TOP | DT_SINGLELINE);
     }
-    x = rect.right + 2;
   }
 
   SelectObject(dc, oldFont);
@@ -8317,27 +8478,27 @@ void drawSeriesPanel(HDC dc, int width, int height) {
   // оверлея, и ClearType-сглаживание давало пурпурный ореол вокруг букв.
   const int savedDc = SaveDC(dc);
   IntersectClipRect(dc, box.left, box.top, box.right, box.bottom);
-  HBRUSH background = CreateSolidBrush(RGB(19, 23, 30));
+  HBRUSH background = CreateSolidBrush(ui_tokens::kSurfaceElevated);
   FillRect(dc, &box, background);
   DeleteObject(background);
-  HPEN edge = CreatePen(PS_SOLID, 1, RGB(58, 66, 80));
+  HPEN edge = CreatePen(PS_SOLID, 1, ui_tokens::kBorderHairline);
   HGDIOBJ oldPen = SelectObject(dc, edge);
   MoveToEx(dc, box.right - 1, box.top, nullptr);
   LineTo(dc, box.right - 1, box.bottom);
   SelectObject(dc, oldPen);
   DeleteObject(edge);
 
-  SetTextColor(dc, RGB(222, 230, 242));
+  SetTextColor(dc, ui_tokens::kTextPrimary);
   const std::wstring header = std::wstring(L"Серии: ") +
                               std::to_wstring(g_seriesPanel.records.size());
   TextOutW(dc, box.left + 10, box.top + 8, header.c_str(), static_cast<int>(header.size()));
-  const RECT close{box.right - 28, box.top + 4, box.right - 6, box.top + 26};
+  const RECT close{box.right - 28, box.top + 5, box.right - 8, box.top + 25};
   g_seriesPanel.closeRect = close;
-  HBRUSH closeBrush = CreateSolidBrush(RGB(52, 58, 70));
-  FillRect(dc, &close, closeBrush);
-  DeleteObject(closeBrush);
-  TextOutW(dc, close.left + 7, close.top + 3, L"x", 1);
-  SetTextColor(dc, RGB(142, 154, 172));
+  ui_tokens::drawRoundedBox(dc, close, 5, ui_tokens::kSurfacePill, ui_tokens::kBorderSubtle, 1);
+  SetTextColor(dc, ui_tokens::kTextSecondary);
+  RECT closeText = close;
+  DrawTextW(dc, L"×", -1, &closeText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  SetTextColor(dc, ui_tokens::kTextMuted);
   const std::wstring hint = L"клик — открыть";
   TextOutW(dc, box.left + 10, box.top + 28, hint.c_str(), static_cast<int>(hint.size()));
   const std::wstring hint2 = L"ПКМ / тянуть — поверх";
@@ -8424,17 +8585,15 @@ void drawSeriesPanel(HDC dc, int width, int height) {
     if (bottom <= listTop || top >= box.bottom - 4) continue;
 
     if (item.header) {
-      RECT row{box.left + 4, std::max(top, listTop), box.right - 6, bottom};
-      HBRUSH brush = CreateSolidBrush(RGB(32, 40, 54));
-      FillRect(dc, &row, brush);
-      DeleteObject(brush);
-      SetTextColor(dc, RGB(200, 214, 236));
-      RECT titleRect{row.left + 6, row.top + 2, row.right - 4, row.top + 18};
+      RECT row{box.left + 6, std::max(top, listTop), box.right - 8, bottom - 1};
+      ui_tokens::drawRoundedBox(dc, row, 6, ui_tokens::kSurfacePill, ui_tokens::kBorderSubtle, 1);
+      SetTextColor(dc, ui_tokens::kTextPrimary);
+      RECT titleRect{row.left + 8, row.top + 2, row.right - 6, row.top + 18};
       DrawTextW(dc, item.title.c_str(), -1, &titleRect,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
       if (!item.subtitle.empty()) {
-        SetTextColor(dc, RGB(130, 146, 168));
-        RECT subRect{row.left + 6, row.top + 16, row.right - 4, row.bottom - 1};
+        SetTextColor(dc, ui_tokens::kTextSecondary);
+        RECT subRect{row.left + 8, row.top + 16, row.right - 6, row.bottom - 1};
         DrawTextW(dc, item.subtitle.c_str(), -1, &subRect,
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
       }
@@ -8443,22 +8602,25 @@ void drawSeriesPanel(HDC dc, int width, int height) {
 
     const int index = item.seriesIndex;
     if (index < 0 || index >= static_cast<int>(g_seriesPanel.records.size())) continue;
-    const RECT row{box.left + 6, top, box.right - 8, bottom};
+    const RECT row{box.left + 6, top + 1, box.right - 8, bottom - 1};
     g_seriesPanel.rows[static_cast<std::size_t>(index)] = row;
     const bool selected = index == g_seriesPanel.selected;
     const bool fused = seriesShownAsFusion(index);
     const bool hovered = index == g_seriesPanel.hover || index == g_seriesPanel.drag;
-    COLORREF fill = selected ? RGB(38, 74, 136) : (hovered ? RGB(44, 52, 64) : RGB(28, 33, 42));
-    HBRUSH brush = CreateSolidBrush(fill);
-    FillRect(dc, &row, brush);
-    DeleteObject(brush);
-    HPEN border = CreatePen(PS_SOLID, 1, selected ? RGB(96, 148, 240) : RGB(54, 62, 76));
-    HGDIOBJ oldBorderPen = SelectObject(dc, border);
-    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Rectangle(dc, row.left, row.top, row.right, row.bottom);
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, oldBorderPen);
-    DeleteObject(border);
+    const COLORREF fill = selected
+                              ? ui_tokens::kAccentActiveFill
+                              : (hovered ? ui_tokens::kSurfaceHover : ui_tokens::kSurfaceCard);
+    const COLORREF borderCol = selected
+                                   ? ui_tokens::kAccent
+                                   : (hovered ? ui_tokens::kBorderHover : ui_tokens::kBorderSubtle);
+    ui_tokens::drawRoundedBox(dc, row, 7, fill, borderCol, 1);
+    if (selected) {
+      // Crisp 2px left ice-cyan accent bar on selected series card.
+      RECT bar{row.left + 1, row.top + 6, row.left + 3, row.bottom - 6};
+      HBRUSH acc = CreateSolidBrush(ui_tokens::kAccent);
+      FillRect(dc, &bar, acc);
+      DeleteObject(acc);
+    }
 
     if (index < static_cast<int>(g_seriesPanel.thumbs.size()) &&
         !g_seriesPanel.thumbs[static_cast<std::size_t>(index)].empty()) {
@@ -8491,35 +8653,26 @@ void drawSeriesPanel(HDC dc, int width, int height) {
     }
 
     const pet::SeriesRecord& record = g_seriesPanel.records[static_cast<std::size_t>(index)];
-    const std::wstring line1 =
-        (record.modality.empty() ? std::wstring(L"DICOM") : widen(record.modality)) + L"  " +
-        std::to_wstring(record.sliceCount) + L" ср.";
-    const int textLeft = row.left + 58;
-    const int textRight = fused ? row.right - 62 : row.right - 6;
-    RECT line{textLeft, row.top + 6, std::max(textLeft + 8, textRight), row.top + 22};
-    SetTextColor(dc, RGB(228, 234, 244));
-    DrawTextW(dc, line1.c_str(), -1, &line, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    const std::wstring line2 =
+    const std::wstring descLine =
         record.description.empty() ? widen(record.uid) : widen(record.description);
-    line.top = row.top + 24;
-    line.bottom = row.top + 40;
-    line.right = row.right - 6;
-    SetTextColor(dc, RGB(160, 172, 190));
-    DrawTextW(dc, line2.c_str(), -1, &line, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    if (!record.seriesNumber.empty()) {
-      const std::wstring number = L"#" + widen(record.seriesNumber);
-      line.top = row.top + 42;
-      line.bottom = row.top + 58;
-      SetTextColor(dc, RGB(120, 132, 150));
-      DrawTextW(dc, number.c_str(), -1, &line,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    }
+    std::wstring metaLine =
+        (record.modality.empty() ? std::wstring(L"DICOM") : widen(record.modality)) + L" · " +
+        std::to_wstring(record.sliceCount) + L" ср.";
+    if (!record.seriesNumber.empty()) metaLine += L" · #" + widen(record.seriesNumber);
+    const int textLeft = row.left + 60;
+    const int textRight = fused ? row.right - 64 : row.right - 8;
+    RECT line{textLeft, row.top + 8, std::max(textLeft + 8, textRight), row.top + 26};
+    SetTextColor(dc, ui_tokens::kTextPrimary);
+    DrawTextW(dc, descLine.c_str(), -1, &line, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    line.top = row.top + 28;
+    line.bottom = row.top + 46;
+    line.right = row.right - 8;
+    SetTextColor(dc, selected ? ui_tokens::kAccentBright : ui_tokens::kTextSecondary);
+    DrawTextW(dc, metaLine.c_str(), -1, &line, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if (fused) {
-      HBRUSH badge = CreateSolidBrush(RGB(214, 132, 52));
-      RECT marker{row.right - 58, row.top + 6, row.right - 4, row.top + 22};
-      FillRect(dc, &marker, badge);
-      DeleteObject(badge);
-      SetTextColor(dc, RGB(255, 255, 255));
+      RECT marker{row.right - 60, row.top + 7, row.right - 6, row.top + 23};
+      ui_tokens::drawRoundedBox(dc, marker, 5, ui_tokens::kAmberFill, ui_tokens::kAmberRing, 1);
+      SetTextColor(dc, ui_tokens::kTint3d);
       DrawTextW(dc, L"ПОВЕРХ", 6, &marker, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
   }
@@ -8573,11 +8726,9 @@ void drawSeriesPanel(HDC dc, int width, int height) {
     if (top + chipHeight > height - 4) top = g_seriesPanel.dragPos.y - chipHeight - 8;
     if (left < 2) left = 2;
     if (top < 2) top = 2;
-    HBRUSH chip = CreateSolidBrush(RGB(52, 116, 214));
     RECT rect{left, top, left + chipWidth, top + chipHeight};
-    FillRect(dc, &rect, chip);
-    DeleteObject(chip);
-    SetTextColor(dc, RGB(255, 255, 255));
+    ui_tokens::drawRoundedBox(dc, rect, 6, ui_tokens::kAccentActiveFill, ui_tokens::kAccent, 1);
+    SetTextColor(dc, ui_tokens::kTextPrimary);
     TextOutW(dc, left + 8, top + 4, label.c_str(), static_cast<int>(label.size()));
   }
 }
@@ -8723,25 +8874,14 @@ void drawUiMenu(HDC dc, int width, int height) {
   UiMenu& menu = g_uiMenu;
   if (!menu.visible || menu.items.empty()) return;
   const bool iconStrip = menu.kind == 2;
-  HBRUSH background = CreateSolidBrush(RGB(26, 30, 38));
-  HGDIOBJ oldBrush = SelectObject(dc, background);
-  HPEN border = CreatePen(PS_SOLID, 1, RGB(96, 148, 240));
-  HGDIOBJ oldPen = SelectObject(dc, border);
-  RoundRect(dc, menu.bounds.left, menu.bounds.top, menu.bounds.right, menu.bounds.bottom, 8, 8);
-  DeleteObject(SelectObject(dc, oldPen));
-  SelectObject(dc, oldBrush);
-  DeleteObject(background);
+  ui_tokens::drawRoundedBox(dc, menu.bounds, 8, ui_tokens::kSurfaceElevated,
+                            ui_tokens::kBorderHairline, 1);
   SetBkMode(dc, TRANSPARENT);
   for (std::size_t i = 0; i < menu.items.size(); ++i) {
     const UiMenuItem& item = menu.items[i];
     if (static_cast<int>(i) == menu.hover) {
-      HBRUSH hover = CreateSolidBrush(RGB(52, 116, 214));
-      HGDIOBJ previous = SelectObject(dc, hover);
-      HGDIOBJ previousPen = SelectObject(dc, GetStockObject(NULL_PEN));
-      RoundRect(dc, item.rect.left, item.rect.top, item.rect.right, item.rect.bottom, 6, 6);
-      SelectObject(dc, previousPen);
-      SelectObject(dc, previous);
-      DeleteObject(hover);
+      ui_tokens::drawRoundedBox(dc, item.rect, 6, ui_tokens::kAccentActiveFill,
+                                ui_tokens::kAccent, 1);
     }
     if (iconStrip) {
       const int iconAction = measureMenuIconAction(item.command);
@@ -8775,16 +8915,9 @@ void drawUiMenu(HDC dc, int width, int height) {
     int left = hovered.rect.left;
     if (left + boxWidth > width - 4) left = std::max(width - boxWidth - 4, 4);
     const RECT tip{left, menu.bounds.bottom + 4, left + boxWidth, menu.bounds.bottom + 4 + boxHeight};
-    HBRUSH tipBackground = CreateSolidBrush(RGB(18, 22, 30));
-    HPEN tipBorder = CreatePen(PS_SOLID, 1, RGB(96, 148, 240));
-    HGDIOBJ previousBrush = SelectObject(dc, tipBackground);
-    HGDIOBJ previousPen = SelectObject(dc, tipBorder);
-    RoundRect(dc, tip.left, tip.top, tip.right, tip.bottom, 6, 6);
-    SelectObject(dc, previousPen);
-    SelectObject(dc, previousBrush);
-    DeleteObject(tipBorder);
-    DeleteObject(tipBackground);
-    SetTextColor(dc, RGB(235, 240, 250));
+    ui_tokens::drawRoundedBox(dc, tip, 6, ui_tokens::kSurfaceHudPill,
+                              ui_tokens::kBorderHairline, 1);
+    SetTextColor(dc, ui_tokens::kTextPrimary);
     DrawTextW(dc, label.c_str(), -1, const_cast<RECT*>(&tip), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   }
 }
@@ -9404,13 +9537,8 @@ void drawLayoutPopup(HDC dc, int width) {
   if (!g_layoutPopup.visible) return;
   layoutPopupGeometry(width);
   const RECT& box = g_layoutPopup.bounds;
-  HBRUSH background = CreateSolidBrush(RGB(28, 32, 40));
-  HGDIOBJ oldBrush = SelectObject(dc, background);
-  HGDIOBJ oldPen = SelectObject(dc, CreatePen(PS_SOLID, 1, RGB(96, 148, 240)));
-  Rectangle(dc, box.left, box.top, box.right, box.bottom);
-  DeleteObject(SelectObject(dc, oldPen));
-  SelectObject(dc, oldBrush);
-  DeleteObject(background);
+  ui_tokens::drawRoundedBox(dc, box, 8, ui_tokens::kSurfaceElevated,
+                            ui_tokens::kBorderHairline, 1);
   const int hoverRow = g_layoutPopup.hover >= 0 ? g_layoutPopup.hover / 3 : -1;
   const int hoverCol = g_layoutPopup.hover >= 0 ? g_layoutPopup.hover % 3 : -1;
   for (int row = 0; row < 3; ++row) {
@@ -9418,14 +9546,11 @@ void drawLayoutPopup(HDC dc, int width) {
       const RECT cell = g_layoutPopup.cells[row * 3 + col];
       const bool chosen = hoverRow >= 0 && hoverCol >= 0 && row <= hoverRow && col <= hoverCol;
       const bool current = row + 1 == g_layoutRows && col + 1 == g_layoutCols;
-      HBRUSH fill = CreateSolidBrush(chosen ? RGB(52, 116, 214)
-                                            : (current ? RGB(46, 74, 112) : RGB(44, 48, 58)));
-      HGDIOBJ prev = SelectObject(dc, fill);
-      HGDIOBJ prevPen = SelectObject(dc, GetStockObject(NULL_PEN));
-      Rectangle(dc, cell.left, cell.top, cell.right, cell.bottom);
-      SelectObject(dc, prevPen);
-      SelectObject(dc, prev);
-      DeleteObject(fill);
+      const COLORREF cf = chosen ? ui_tokens::kAccentActiveFill
+                                 : (current ? ui_tokens::kSurfaceHover : ui_tokens::kSurfacePill);
+      const COLORREF cb = chosen ? ui_tokens::kAccent
+                                 : (current ? ui_tokens::kBorderHover : ui_tokens::kBorderSubtle);
+      ui_tokens::drawRoundedBox(dc, cell, 4, cf, cb, 1);
     }
   }
   const std::wstring caption = g_layoutPopup.hover >= 0
@@ -9827,22 +9952,15 @@ void drawReferenceLines(HDC dc, int width, int height) {
 void drawPaneCloseButtons(HDC dc, int width, int height) {
   for (RECT& rect : g_paneCloseRects) rect = RECT{0, 0, 0, 0};
   SetBkMode(dc, TRANSPARENT);
-  SetTextColor(dc, RGB(230, 235, 245));
   for (int pane = 0; pane < g_layout && pane < kMaxPanes; ++pane) {
     const RECT area = paneRect(pane, width, height);
-    const RECT close{area.right - 28, area.top + 4, area.right - 6, area.top + 26};
+    const RECT close{area.right - 28, area.top + 6, area.right - 8, area.top + 26};
     g_paneCloseRects[pane] = close;
-    HBRUSH brush = CreateSolidBrush(RGB(40, 46, 58));
-    FillRect(dc, &close, brush);
-    DeleteObject(brush);
-    HPEN edge = CreatePen(PS_SOLID, 1, RGB(90, 100, 118));
-    HGDIOBJ oldPen = SelectObject(dc, edge);
-    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Rectangle(dc, close.left, close.top, close.right, close.bottom);
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, oldPen);
-    DeleteObject(edge);
-    TextOutW(dc, close.left + 7, close.top + 3, L"x", 1);
+    ui_tokens::drawRoundedBox(dc, close, 5, ui_tokens::kSurfaceHudPill,
+                              ui_tokens::kBorderSubtle, 1);
+    SetTextColor(dc, ui_tokens::kTextSecondary);
+    RECT tr = close;
+    DrawTextW(dc, L"×", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   }
 }
 
@@ -10548,10 +10666,22 @@ void drawOverlay(HWND window) {
     DeleteObject(emptyBrush);
   }
 
-  // Рамка активной панели: видно, куда применятся клавиши и кнопки.
+  // Subtle 1px hairline viewport grid dividers + refined active pane border.
   if (g_layout > 1) {
+    HPEN gridPen = CreatePen(PS_SOLID, 1, ui_tokens::kBorderPaneGrid);
+    HGDIOBJ oldGridPen = SelectObject(dc, gridPen);
+    HGDIOBJ oldGridBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    for (int i = 0; i < g_layout; ++i) {
+      if (i == g_activePane) continue;
+      const RECT r = paneRect(i, width, height);
+      Rectangle(dc, r.left, r.top, r.right, r.bottom);
+    }
+    SelectObject(dc, oldGridBrush);
+    SelectObject(dc, oldGridPen);
+    DeleteObject(gridPen);
+
     const RECT pane = paneRect(g_activePane, width, height);
-    HPEN pen = CreatePen(PS_SOLID, 2, RGB(96, 148, 240));
+    HPEN pen = CreatePen(PS_SOLID, 2, ui_tokens::kAccentActivePane);
     HGDIOBJ oldPen = SelectObject(dc, pen);
     HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
     Rectangle(dc, pane.left + 1, pane.top + 1, pane.right - 1, pane.bottom - 1);
@@ -11002,20 +11132,30 @@ void drawOverlay(HWND window) {
       }
     }
 
-    const std::wstring counter = std::to_wstring(g_state.sliceIndex + 1) + L" / " +
-                                 std::to_wstring(g_state.sliceCount);
-    const bool lightBgText = g_vol3d.visible && g_vol3d.mode == 2;
-    SetTextColor(dc, lightBgText ? RGB(40, 48, 60) : RGB(186, 194, 208));
-    TextOutW(dc, labelLeft, height - 24, counter.c_str(), static_cast<int>(counter.size()));
+    // In 3D mode, the floating bottom dock & top-right status pill own the HUD.
+    if (!g_vol3d.visible) {
+      const std::wstring counter = std::to_wstring(g_state.sliceIndex + 1) + L" / " +
+                                   std::to_wstring(g_state.sliceCount);
+      SIZE cntSz{};
+      GetTextExtentPoint32W(dc, counter.c_str(), static_cast<int>(counter.size()), &cntSz);
+      RECT cntPill{labelLeft - 6, height - 28, labelLeft + cntSz.cx + 8, height - 8};
+      ui_tokens::drawRoundedBox(dc, cntPill, 5, ui_tokens::kSurfaceHudPill,
+                                ui_tokens::kBorderSubtle, 1);
+      SetTextColor(dc, ui_tokens::kTextHud);
+      DrawTextW(dc, counter.c_str(), -1, &cntPill, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    const std::wstring windowText =
-        L"W " + std::to_wstring(static_cast<int>(g_state.windowWidth)) + L"  L " +
-        std::to_wstring(static_cast<int>(g_state.windowLevel));
-    SIZE windowSize{};
-    GetTextExtentPoint32W(dc, windowText.c_str(), static_cast<int>(windowText.size()),
-                          &windowSize);
-    TextOutW(dc, width - windowSize.cx - 12, height - 24, windowText.c_str(),
-             static_cast<int>(windowText.size()));
+      const std::wstring windowText =
+          L"W " + std::to_wstring(static_cast<int>(g_state.windowWidth)) + L"  ·  L " +
+          std::to_wstring(static_cast<int>(g_state.windowLevel));
+      SIZE windowSize{};
+      GetTextExtentPoint32W(dc, windowText.c_str(), static_cast<int>(windowText.size()),
+                            &windowSize);
+      RECT wlPill{width - windowSize.cx - 24, height - 28, width - 10, height - 8};
+      ui_tokens::drawRoundedBox(dc, wlPill, 5, ui_tokens::kSurfaceHudPill,
+                                ui_tokens::kBorderSubtle, 1);
+      SetTextColor(dc, ui_tokens::kTextHud);
+      DrawTextW(dc, windowText.c_str(), -1, &wlPill, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
   }
   drawLoadProgress(dc, width, height);
   drawMapThresholdChip(dc, width, height);
@@ -11276,26 +11416,25 @@ void drawPatientCards(HDC dc, int width, int height) {
     const int boxWidth = std::min(maxWidth, widest + 12);
     const int rows = (line2.empty() && line3.empty()) ? 1 : (line3.empty() ? 2 : 3);
     const int boxHeight = rows == 1 ? 22 : (rows == 2 ? 40 : 58);
-    RECT box{view.area.left + 6, view.area.top + 4,
-             view.area.left + 6 + boxWidth, view.area.top + 4 + boxHeight};
-    HBRUSH background = CreateSolidBrush(RGB(16, 20, 26));
-    FillRect(dc, &box, background);
-    DeleteObject(background);
-    SetTextColor(dc, RGB(226, 234, 246));
+    RECT box{view.area.left + 8, view.area.top + 6,
+             view.area.left + 8 + boxWidth + 4, view.area.top + 6 + boxHeight};
+    ui_tokens::drawRoundedBox(dc, box, 6, ui_tokens::kSurfaceHudPill,
+                              ui_tokens::kBorderSubtle, 1);
+    SetTextColor(dc, ui_tokens::kTextPrimary);
     RECT lineRect = box;
-    lineRect.left += 5;
-    lineRect.right -= 5;
+    lineRect.left += 7;
+    lineRect.right -= 7;
     lineRect.top += 2;
     DrawTextW(dc, line1.c_str(), -1, &lineRect,
               DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
     if (!line2.empty()) {
-      SetTextColor(dc, RGB(168, 182, 204));
+      SetTextColor(dc, ui_tokens::kTextSecondary);
       lineRect.top = box.top + 20;
       DrawTextW(dc, line2.c_str(), -1, &lineRect,
                 DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
     if (!line3.empty()) {
-      SetTextColor(dc, role.empty() ? RGB(140, 196, 255) : RGB(255, 190, 120));
+      SetTextColor(dc, role.empty() ? ui_tokens::kTintView : ui_tokens::kTint3d);
       lineRect.top = box.top + 38;
       DrawTextW(dc, line3.c_str(), -1, &lineRect,
                 DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -17861,10 +18000,10 @@ void drawCoregPanel(HDC dc, int width, int height) {
   const int top0 = kPanelHeight + (g_tabs.size() > 1 ? kTabBarHeight : 0);
   const int barH = g_coreg.compact ? kCoregBarCompact : kCoregBarSetup;
   g_coreg.bounds = RECT{0, top0, width, top0 + barH};
-  HBRUSH bg = CreateSolidBrush(RGB(22, 28, 38));
+  HBRUSH bg = CreateSolidBrush(ui_tokens::kSurfaceElevated);
   FillRect(dc, &g_coreg.bounds, bg);
   DeleteObject(bg);
-  HPEN edge = CreatePen(PS_SOLID, 1, RGB(55, 70, 95));
+  HPEN edge = CreatePen(PS_SOLID, 1, ui_tokens::kBorderHairline);
   HGDIOBJ oldPen = SelectObject(dc, edge);
   MoveToEx(dc, 0, top0 + barH - 1, nullptr);
   LineTo(dc, width, top0 + barH - 1);
@@ -18162,57 +18301,78 @@ void drawVol3dPanel(HDC dc, int width, int height) {
   if (g_activeTab < 0 || g_activeTab >= static_cast<int>(g_tabs.size())) return;
   if (g_tabs[static_cast<std::size_t>(g_activeTab)].id != L"3d") return;
   const int top0 = kPanelHeight + (g_tabs.size() > 1 ? kTabBarHeight : 0);
-  const int barH = kVol3dBarH;
-  g_vol3d.bounds = RECT{0, top0, width, top0 + barH};
-  HBRUSH bg = CreateSolidBrush(RGB(22, 28, 38));
-  FillRect(dc, &g_vol3d.bounds, bg);
-  DeleteObject(bg);
-  HPEN edge = CreatePen(PS_SOLID, 1, RGB(50, 62, 82));
-  HPEN oldPen = (HPEN)SelectObject(dc, edge);
-  MoveToEx(dc, 0, top0 + barH - 1, nullptr);
-  LineTo(dc, width, top0 + barH - 1);
-  SelectObject(dc, oldPen);
-  DeleteObject(edge);
+
+  // Obsidian Studio: floating rounded pill dock centered at the bottom of the 3D viewport.
+  constexpr int kBtnW = 30;
+  constexpr int kBtnH = 28;
+  constexpr int kPillW = 66;
+  constexpr int kDockH = 42;
+  constexpr int kPadX = 12;
+  const bool hasSkullStrip = vol3dIsMrLikeModality();
+  // Exact width of all buttons + group dividers + horizontal padding
+  const int contentW =
+      (4 * kBtnW + 3 * 3) + 9 +          // PET / MIP / VR / Cinematic
+      kPillW + 9 +                       // Preset pill
+      kBtnW + 9 +                        // Rotate R
+      (3 * kBtnW + 2 * 3) + 9 +          // Front / Side / Top
+      (2 * kBtnW + 1 * 3) + 9 +          // Spin / Clip
+      (3 * kBtnW + 2 * 3) +              // Scissor / Undo / ResetCuts
+      (hasSkullStrip ? (3 + kBtnW) : 0) + 9 +  // Skull-strip (MR)
+      kBtnW;                             // Reset view
+  const int dockW = std::min(width - 24, contentW + kPadX * 2);
+  const int dockBottom = std::max(top0 + kDockH + 8, height - 16);
+  const int dockTop = dockBottom - kDockH;
+  const int dockLeft = std::max(12, (width - dockW) / 2);
+  const int dockRight = dockLeft + dockW;
+  g_vol3d.bounds = RECT{dockLeft, dockTop, dockRight, dockBottom};
+
+  // Outer subtle border + dark elevated dock surface
+  ui_tokens::drawRoundedBox(dc, g_vol3d.bounds, 12, ui_tokens::kSurfaceDock,
+                            ui_tokens::kBorderHairline, 1);
 
   SetBkMode(dc, TRANSPARENT);
   HGDIOBJ oldFont = SelectObject(dc, g_state.panelFont ? g_state.panelFont
                                                        : GetStockObject(DEFAULT_GUI_FONT));
 
-  // ---- t79u: компактные кнопки-иконки 30×26 (пресет — пилюля) ----
-  constexpr int kBtnW = 30;
-  constexpr int kBtnH = 26;
-  const int by = top0 + (barH - 1 - kBtnH) / 2;
+  const int by = dockTop + (kDockH - kBtnH) / 2;
 
   auto frame = [&](RECT& out, int id, int x, int w, bool on) -> COLORREF {
     out = RECT{x, by, x + w, by + kBtnH};
     const bool hover = (g_vol3d.chromeHover == id);
     const bool press = (g_vol3d.chromePress == id);
-    COLORREF fill = RGB(30, 38, 52);
-    COLORREF border = RGB(55, 70, 95);
-    COLORREF icon = RGB(206, 214, 226);
+    const bool isWarm = (id == 15 || id == 3);
+    const bool isEmerald = (id == 12 || id == 16);
+    COLORREF fill = ui_tokens::kSurfacePill;
+    COLORREF border = ui_tokens::kBorderSubtle;
+    COLORREF icon = ui_tokens::kTextPrimary;
     if (press) {
-      fill = on ? RGB(28, 72, 150) : RGB(18, 26, 40);
-      border = RGB(160, 210, 255);
+      fill = on ? ui_tokens::kAccentPressFill : ui_tokens::kSurfacePress;
+      border = ui_tokens::kAccentBright;
       icon = RGB(255, 255, 255);
     } else if (on) {
-      fill = RGB(52, 116, 214);
-      border = RGB(120, 185, 255);
-      icon = RGB(255, 255, 255);
+      if (isWarm) {
+        fill = ui_tokens::kAmberFill;
+        border = ui_tokens::kAmberRing;
+        icon = ui_tokens::kTint3d;
+      } else if (isEmerald) {
+        fill = ui_tokens::kEmeraldFill;
+        border = ui_tokens::kEmeraldRing;
+        icon = ui_tokens::kTintMeasure;
+      } else {
+        fill = ui_tokens::kAccentActiveFill;
+        border = ui_tokens::kAccent;
+        icon = ui_tokens::kAccentBright;
+      }
     } else if (hover) {
-      fill = RGB(46, 60, 84);
-      border = RGB(110, 150, 200);
-      icon = RGB(240, 244, 250);
+      fill = ui_tokens::kSurfaceHover;
+      border = ui_tokens::kBorderHover;
+      icon = RGB(244, 248, 252);
+    } else {
+      icon = RGB(194, 204, 218);
     }
-    HBRUSH br = CreateSolidBrush(fill);
-    HPEN pn = CreatePen(PS_SOLID, press || on ? 2 : 1, border);
-    HGDIOBJ oldB = SelectObject(dc, br);
-    HGDIOBJ oldP = SelectObject(dc, pn);
     const int inset = press ? 1 : 0;
-    RoundRect(dc, out.left + inset, out.top + inset, out.right - inset, out.bottom - inset, 7, 7);
-    SelectObject(dc, oldB);
-    SelectObject(dc, oldP);
-    DeleteObject(br);
-    DeleteObject(pn);
+    RECT rr{out.left + inset, out.top + inset, out.right - inset, out.bottom - inset};
+    ui_tokens::drawRoundedBox(dc, rr, 7, fill, border, 1);
     return icon;
   };
 
@@ -18301,7 +18461,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     }
   };
 
-  int x = 8;
+  int x = dockLeft + kPadX;
   // 1. ПЭТ Инверсия: белый квадрат с тёмным «очагом» — инвертированный контраст.
   {
     const COLORREF icon = frame(g_vol3d.modePetRect, 1, x, kBtnW, g_vol3d.mode == 2);
@@ -18372,7 +18532,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
   // Разделитель групп.
   auto divider = [&](int dx) {
     RECT d{dx - 5, by + 5, dx - 4, by + kBtnH - 5};
-    HBRUSH b = CreateSolidBrush(RGB(58, 68, 88));
+    HBRUSH b = CreateSolidBrush(ui_tokens::kBorderHairline);
     FillRect(dc, &d, b);
     DeleteObject(b);
   };
@@ -18399,7 +18559,6 @@ void drawVol3dPanel(HDC dc, int width, int height) {
       badge = kPet[std::clamp(g_vol3d.petPreset, 0, 2)];
       presetTip = kPetN[std::clamp(g_vol3d.petPreset, 0, 2)];
     }
-    constexpr int kPillW = 62;
     const COLORREF icon = frame(g_vol3d.presetRect, 4, x, kPillW, false);
     RECT& r = g_vol3d.presetRect;
     const int sx = r.left + 6;
@@ -18588,13 +18747,45 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     }
     right = hud;
   }
-  g_vol3d.statusRect = RECT{x + 10, top0, width - 12, top0 + barH - 1};
-  if (g_vol3d.statusRect.right > g_vol3d.statusRect.left + 40) {
-    SetTextColor(dc, tip ? RGB(235, 242, 252) : RGB(140, 160, 185));
-    DrawTextW(dc, right.c_str(), -1, &g_vol3d.statusRect,
-              DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+  // Minimal floating status pill in the top-right corner of the 3D viewport.
+  {
+    std::wstring statusText;
+    wchar_t hud[256];
+    if (g_vol3d.mode == 3) {
+      if (g_vol3d.cinematicSpp >= Vol3dPanel::kCinematicTargetSpp) {
+        swprintf(hud, 256, L"CINEMATIC · %d spp · W/L %.0f/%.0f",
+                 Vol3dPanel::kCinematicTargetSpp, g_state.windowWidth, g_state.windowLevel);
+      } else {
+        swprintf(hud, 256, L"CINEMATIC · %d/%d spp · W/L %.0f/%.0f",
+                 g_vol3d.cinematicSpp, Vol3dPanel::kCinematicTargetSpp,
+                 g_state.windowWidth, g_state.windowLevel);
+      }
+    } else {
+      const wchar_t* modeName = g_vol3d.mode == 2 ? L"ПЭТ" : (g_vol3d.mode == 1 ? L"VR" : L"MIP");
+      swprintf(hud, 256, L"%ls · W/L %.0f/%.0f · %.0f°",
+               modeName, g_state.windowWidth, g_state.windowLevel, g_state.mipYaw);
+    }
+    statusText = hud;
+    SIZE stSz{};
+    GetTextExtentPoint32W(dc, statusText.c_str(), static_cast<int>(statusText.size()), &stSz);
+    const int pw = std::min(width - 32, static_cast<int>(stSz.cx) + 28);
+    const int ph = 26;
+    const int pr = width - 16;
+    const int pl = pr - pw;
+    const int pt = top0 + 12;
+    g_vol3d.statusRect = RECT{pl, pt, pr, pt + ph};
+    ui_tokens::drawRoundedBox(dc, g_vol3d.statusRect, 13, ui_tokens::kSurfaceHudPill,
+                              ui_tokens::kBorderSubtle, 1);
+    // Subtle semantic status dot on left of pill
+    const COLORREF dotCol = g_vol3d.mode == 3 ? ui_tokens::kTint3d
+                            : (g_vol3d.mode == 1 ? ui_tokens::kAccent : ui_tokens::kTintMeasure);
+    ellipse(pl + 9, pt + ph / 2 - 3, pl + 15, pt + ph / 2 + 3, dotCol, CLR_INVALID);
+    RECT stTxt{pl + 20, pt, pr - 8, pt + ph};
+    SetTextColor(dc, ui_tokens::kTextHud);
+    DrawTextW(dc, statusText.c_str(), -1, &stTxt,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
   }
-  // t79u: всплывающая подсказка прямо под наведённой иконкой.
+  // Floating tooltip opens UPWARD above the bottom dock so it never clips off-screen.
   if (tip && g_vol3d.chromePress < 0) {
     const RECT* hr = nullptr;
     switch (g_vol3d.chromeHover) {
@@ -18619,21 +18810,14 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     if (hr && hr->right > hr->left) {
       SIZE sz{};
       GetTextExtentPoint32W(dc, right.c_str(), static_cast<int>(right.size()), &sz);
-      const int tw = sz.cx + 16, th = 22;
+      const int tw = sz.cx + 18, th = 24;
       int tl = (hr->left + hr->right) / 2 - tw / 2;
-      tl = std::clamp(tl, 4, std::max(4, width - tw - 4));
-      const int tt = g_vol3d.bounds.bottom + 4;
+      tl = std::clamp(tl, 8, std::max(8, width - tw - 8));
+      const int tt = std::max(top0 + 4, static_cast<int>(g_vol3d.bounds.top) - th - 8);
       RECT tipRect{tl, tt, tl + tw, tt + th};
-      HBRUSH tb = CreateSolidBrush(RGB(14, 18, 26));
-      HPEN tp = CreatePen(PS_SOLID, 1, RGB(90, 120, 165));
-      HGDIOBJ ob = SelectObject(dc, tb);
-      HGDIOBJ op = SelectObject(dc, tp);
-      RoundRect(dc, tipRect.left, tipRect.top, tipRect.right, tipRect.bottom, 6, 6);
-      SelectObject(dc, op);
-      SelectObject(dc, ob);
-      DeleteObject(tb);
-      DeleteObject(tp);
-      SetTextColor(dc, RGB(236, 242, 250));
+      ui_tokens::drawRoundedBox(dc, tipRect, 6, ui_tokens::kSurfaceHudPill,
+                                ui_tokens::kBorderHairline, 1);
+      SetTextColor(dc, ui_tokens::kTextPrimary);
       DrawTextW(dc, right.c_str(), -1, &tipRect,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }

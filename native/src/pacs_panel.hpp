@@ -286,30 +286,23 @@ inline void drawPacsPanel(HDC dc, int width, int height) {
   if (!g_pacsPanel.visible) return;
   pacsPanelGeometry(width, height);
   const RECT& box = g_pacsPanel.bounds;
-  HBRUSH background = CreateSolidBrush(RGB(28, 32, 40));
-  HGDIOBJ oldBrush = SelectObject(dc, background);
-  HPEN border = CreatePen(PS_SOLID, 1, RGB(96, 148, 240));
-  HGDIOBJ oldPen = SelectObject(dc, border);
-  Rectangle(dc, box.left, box.top, box.right, box.bottom);
-  DeleteObject(SelectObject(dc, oldPen));
-  SelectObject(dc, oldBrush);
-  DeleteObject(background);
+  ui_tokens::drawRoundedBox(dc, box, 8, ui_tokens::kSurfaceElevated,
+                            ui_tokens::kBorderHairline, 1);
 
-  SetTextColor(dc, RGB(220, 228, 240));
+  SetTextColor(dc, ui_tokens::kTextPrimary);
   const std::wstring title = g_pacsPanel.editing ? L"ПАКС · настройка узла" : L"ПАКС · узлы";
-  TextOutW(dc, box.left + 10, box.top + 10, title.c_str(), static_cast<int>(title.size()));
-  const std::wstring close = L"x";
-  TextOutW(dc, g_pacsPanel.closeRect.left + 7, g_pacsPanel.closeRect.top + 2, close.c_str(), 1);
+  TextOutW(dc, box.left + 12, box.top + 10, title.c_str(), static_cast<int>(title.size()));
+  ui_tokens::drawRoundedBox(dc, g_pacsPanel.closeRect, 5, ui_tokens::kSurfacePill,
+                            ui_tokens::kBorderSubtle, 1);
+  SetTextColor(dc, ui_tokens::kTextSecondary);
+  RECT closeTr = g_pacsPanel.closeRect;
+  DrawTextW(dc, L"×", -1, &closeTr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-  const auto button = [&](const RECT& r, const wchar_t* text, COLORREF colour) {
-    HBRUSH fill = CreateSolidBrush(colour);
-    HGDIOBJ prev = SelectObject(dc, fill);
-    HGDIOBJ prevPen = SelectObject(dc, GetStockObject(NULL_PEN));
-    Rectangle(dc, r.left, r.top, r.right, r.bottom);
-    SelectObject(dc, prevPen);
-    SelectObject(dc, prev);
-    DeleteObject(fill);
-    SetTextColor(dc, RGB(255, 255, 255));
+  const auto button = [&](const RECT& r, const wchar_t* text, COLORREF fillCol,
+                          COLORREF borderCol = ui_tokens::kBorderHairline,
+                          COLORREF fgCol = ui_tokens::kTextPrimary) {
+    ui_tokens::drawRoundedBox(dc, r, 6, fillCol, borderCol, 1);
+    SetTextColor(dc, fgCol);
     RECT centered{r.left, r.top, r.right, r.bottom};
     DrawTextW(dc, text, -1, &centered, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   };
@@ -337,9 +330,9 @@ inline void drawPacsPanel(HDC dc, int width, int height) {
       TextOutW(dc, field.left + 6, field.top + 20, value.c_str(),
                static_cast<int>(value.size()));
     }
-    button(g_pacsPanel.saveRect, L"Сохранить", RGB(46, 140, 86));
-    button(g_pacsPanel.cancelRect, L"Отмена", RGB(90, 96, 108));
-    button(g_pacsPanel.deleteRect, L"Удалить узел", RGB(140, 60, 60));
+    button(g_pacsPanel.saveRect, L"Сохранить", ui_tokens::kEmeraldFill, ui_tokens::kEmeraldRing, ui_tokens::kTintMeasure);
+    button(g_pacsPanel.cancelRect, L"Отмена", ui_tokens::kSurfacePill, ui_tokens::kBorderHairline, ui_tokens::kTextSecondary);
+    button(g_pacsPanel.deleteRect, L"Удалить узел", ui_tokens::kRoseFill, ui_tokens::kRoseRing, ui_tokens::kTintModules);
     return;
   }
 
@@ -363,10 +356,10 @@ inline void drawPacsPanel(HDC dc, int width, int height) {
     SetTextColor(dc, RGB(210, 218, 232));
     TextOutW(dc, row.left + 6, row.top + 7, label.c_str(), static_cast<int>(label.size()));
   }
-  button(g_pacsPanel.echoRect, L"Проверить", RGB(52, 116, 214));
-  button(g_pacsPanel.sendRect, L"Отправить", RGB(52, 116, 214));
-  button(g_pacsPanel.addRect, L"+ Узел", RGB(70, 120, 90));
-  button(g_pacsPanel.editRect, L"Изменить", RGB(80, 90, 110));
+  button(g_pacsPanel.echoRect, L"Проверить", ui_tokens::kAccentActiveFill, ui_tokens::kAccent, ui_tokens::kAccentBright);
+  button(g_pacsPanel.sendRect, L"Отправить", ui_tokens::kAccentActiveFill, ui_tokens::kAccent, ui_tokens::kAccentBright);
+  button(g_pacsPanel.addRect, L"+ Узел", ui_tokens::kEmeraldFill, ui_tokens::kEmeraldRing, ui_tokens::kTintMeasure);
+  button(g_pacsPanel.editRect, L"Изменить", ui_tokens::kSurfacePill, ui_tokens::kBorderHairline, ui_tokens::kTextPrimary);
   std::wstring status = widen(pacsStatus());
   if (g_pacsBusy.load()) {
     status += L"  " + std::to_wstring(g_pacsSent.load()) + L"/" +

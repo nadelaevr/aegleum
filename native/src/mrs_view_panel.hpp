@@ -497,8 +497,8 @@ inline void copyUtf8ToClipboard(HWND hwnd, const std::string& utf8) {
 }
 
 inline void drawChipBtn(HDC dc, RECT r, const std::wstring& txt, bool active, COLORREF accent, HFONT font) {
-  HBRUSH bg = CreateSolidBrush(active ? RGB(28, 45, 72) : RGB(18, 24, 38));
-  HPEN pen = CreatePen(PS_SOLID, 1, active ? accent : RGB(51, 65, 85));
+  HBRUSH bg = CreateSolidBrush(active ? ui_tokens::kAccentActiveFill : ui_tokens::kSurfacePill);
+  HPEN pen = CreatePen(PS_SOLID, 1, active ? accent : ui_tokens::kBorderSubtle);
   HGDIOBJ oldB = SelectObject(dc, bg);
   HGDIOBJ oldP = SelectObject(dc, pen);
   RoundRect(dc, r.left, r.top, r.right, r.bottom, 6, 6);
@@ -515,8 +515,8 @@ inline void drawChipBtn(HDC dc, RECT r, const std::wstring& txt, bool active, CO
 
 inline void drawIconChip(HDC dc, RECT r, int iconKind, bool active, COLORREF accent) {
   // iconKind: 1=crosshair, 2=layers/overlay, 3=copy, 4=html/external, 5=resetZoom
-  HBRUSH bg = CreateSolidBrush(active ? RGB(28, 45, 72) : RGB(18, 24, 38));
-  HPEN pen = CreatePen(PS_SOLID, 1, active ? accent : RGB(51, 65, 85));
+  HBRUSH bg = CreateSolidBrush(active ? ui_tokens::kAccentActiveFill : ui_tokens::kSurfacePill);
+  HPEN pen = CreatePen(PS_SOLID, 1, active ? accent : ui_tokens::kBorderSubtle);
   HGDIOBJ oldB = SelectObject(dc, bg);
   HGDIOBJ oldP = SelectObject(dc, pen);
   RoundRect(dc, r.left, r.top, r.right, r.bottom, 6, 6);
@@ -735,7 +735,7 @@ inline void drawSingleSpectrumCanvas(
 
   // Title bar above peak labels (dedicated top strip, never overlaps mI/Cho/NAA)
   RECT hdrStrip{pr.left + 1, pr.top + 1, pr.right - 1, pr.top + 20};
-  HBRUSH hdrBg = CreateSolidBrush(RGB(14, 20, 32));
+  HBRUSH hdrBg = CreateSolidBrush(ui_tokens::kChromeBg);
   FillRect(dc, &hdrStrip, hdrBg);
   DeleteObject(hdrBg);
   SelectObject(dc, fSmall);

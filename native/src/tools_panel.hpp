@@ -978,34 +978,26 @@ inline void drawToolsPanel(HDC dc, int width, int height) {
   if (!g_toolsPanel.visible) return;
   toolsPanelGeometry(width, height);
   const RECT& box = g_toolsPanel.bounds;
-  HBRUSH background = CreateSolidBrush(RGB(28, 32, 40));
-  HGDIOBJ oldBrush = SelectObject(dc, background);
-  HPEN border = CreatePen(PS_SOLID, 1, RGB(96, 148, 240));
-  HGDIOBJ oldPen = SelectObject(dc, border);
-  Rectangle(dc, box.left, box.top, box.right, box.bottom);
-  DeleteObject(SelectObject(dc, oldPen));
-  SelectObject(dc, oldBrush);
-  DeleteObject(background);
+  ui_tokens::drawRoundedBox(dc, box, 8, ui_tokens::kSurfaceElevated,
+                            ui_tokens::kBorderHairline, 1);
 
-  SetTextColor(dc, RGB(220, 228, 240));
-  TextOutW(dc, box.left + 10, box.top + 10, L"Модули", 6);
-  TextOutW(dc, g_toolsPanel.closeRect.left + 7, g_toolsPanel.closeRect.top + 2, L"x", 1);
+  SetTextColor(dc, ui_tokens::kTextPrimary);
+  TextOutW(dc, box.left + 12, box.top + 10, L"Модули", 6);
+  ui_tokens::drawRoundedBox(dc, g_toolsPanel.closeRect, 5, ui_tokens::kSurfacePill,
+                            ui_tokens::kBorderSubtle, 1);
+  SetTextColor(dc, ui_tokens::kTextSecondary);
+  RECT closeTr = g_toolsPanel.closeRect;
+  DrawTextW(dc, L"×", -1, &closeTr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   // Кнопки шапки панели «Модули» — в том же стиле, что кнопки-иконки
   // верхней панели: сглаженные иконки Lucide (маски прозрачности), скруглённая
   // подложка при наведении и «утопленный» вид при нажатии.
   const auto drawChromeBg = [&](const RECT& r, bool hover, bool pressed) {
     if (!hover && !pressed) return;
-    HBRUSH hb = CreateSolidBrush(pressed ? RGB(18, 22, 30) : RGB(52, 57, 66));
-    HGDIOBJ ob = SelectObject(dc, hb);
-    HPEN edge = CreatePen(PS_SOLID, pressed ? 2 : 1,
-                          pressed ? RGB(140, 190, 255) : RGB(90, 110, 140));
-    HGDIOBJ op = SelectObject(dc, edge);
     const int inset = pressed ? 1 : 0;
-    RoundRect(dc, r.left + inset, r.top + inset, r.right - inset + 1, r.bottom - inset + 1, 6, 6);
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-    DeleteObject(edge);
-    DeleteObject(hb);
+    RECT rr{r.left + inset, r.top + inset, r.right - inset + 1, r.bottom - inset + 1};
+    ui_tokens::drawRoundedBox(dc, rr, 6,
+                              pressed ? ui_tokens::kSurfacePress : ui_tokens::kSurfaceHover,
+                              pressed ? ui_tokens::kAccent : ui_tokens::kBorderHover, 1);
   };
   const auto drawModuleIcon = [&](const RECT& r, int icon, COLORREF colour) {
     const int cx = (r.left + r.right) / 2;
@@ -1102,7 +1094,9 @@ inline void drawToolsPanel(HDC dc, int width, int height) {
     const RECT& row = g_toolsPanel.rows[i];
     const bool selected = idx == g_toolsPanel.selected;
     if (selected || idx == g_toolsPanel.hover) {
-      fillRect(row, selected ? RGB(44, 72, 112) : RGB(38, 48, 62));
+      ui_tokens::drawRoundedBox(dc, row, 6,
+                              selected ? ui_tokens::kAccentActiveFill : ui_tokens::kSurfaceCard,
+                              selected ? ui_tokens::kAccent : ui_tokens::kBorderSubtle, 1);
     }
     const pet::ToolManifest& tool = g_toolsPanel.tools[static_cast<std::size_t>(idx)];
     clippedText(widen(tool.name),
@@ -1261,29 +1255,34 @@ inline void drawToolsPanel(HDC dc, int width, int height) {
     }
   }
 
-  const auto button = [&](const RECT& r, const wchar_t* text, COLORREF colour) {
-    fillRect(r, colour);
-    SetTextColor(dc, RGB(255, 255, 255));
+  const auto button = [&](const RECT& r, const wchar_t* text, COLORREF fillCol,
+                          COLORREF borderCol, COLORREF fgCol) {
+    ui_tokens::drawRoundedBox(dc, r, 6, fillCol, borderCol, 1);
+    SetTextColor(dc, fgCol);
     RECT centered{r.left, r.top, r.right, r.bottom};
     DrawTextW(dc, text, -1, &centered, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   };
-  // Пока модуль считает, «Запустить» погашена: повторный клик не запускает
-  // второе задание (и toolsRunAsync его всё равно отклонит).
   if (toolsJobBusy()) {
-    button(g_toolsPanel.runRect, L"Выполняется…", RGB(62, 70, 84));
+    button(g_toolsPanel.runRect, L"Выполняется…", ui_tokens::kSurfacePill,
+           ui_tokens::kBorderSubtle, ui_tokens::kTextMuted);
   } else {
     button(g_toolsPanel.runRect, L"Запустить",
-           g_toolsPanel.chromePress == 8 ? RGB(38, 90, 176) : RGB(52, 116, 214));
+           g_toolsPanel.chromePress == 8 ? ui_tokens::kAccentPressFill : ui_tokens::kAccentActiveFill,
+           ui_tokens::kAccent, ui_tokens::kAccentBright);
   }
   button(g_toolsPanel.cancelRect, L"Отмена",
-         g_toolsPanel.chromePress == 9 ? RGB(72, 62, 62) : RGB(96, 84, 84));
+         g_toolsPanel.chromePress == 9 ? ui_tokens::kSurfacePress : ui_tokens::kRoseFill,
+         ui_tokens::kRoseRing, ui_tokens::kTintModules);
   button(g_toolsPanel.installRect, L"Установить модуль…",
-         g_toolsPanel.chromePress == 7 ? RGB(44, 72, 90)
-         : g_toolsPanel.installHover   ? RGB(92, 140, 166)
-                                       : RGB(64, 100, 120));
+         g_toolsPanel.chromePress == 7 ? ui_tokens::kSurfacePress
+         : g_toolsPanel.installHover   ? ui_tokens::kSurfaceHover
+                                       : ui_tokens::kSurfacePill,
+         g_toolsPanel.installHover ? ui_tokens::kAccent : ui_tokens::kBorderHairline,
+         ui_tokens::kTextPrimary);
   if (g_toolsPanel.mrsRect.right > g_toolsPanel.mrsRect.left) {
     button(g_toolsPanel.mrsRect, L"MR Spectroscopy · GitHub",
-           g_toolsPanel.chromePress == 10 ? RGB(38, 90, 120) : RGB(46, 110, 140));
+           g_toolsPanel.chromePress == 10 ? ui_tokens::kSurfacePress : ui_tokens::kEmeraldFill,
+           ui_tokens::kEmeraldRing, ui_tokens::kTintMeasure);
   }
 
   if (g_toolsPanel.tipX >= 0 && tools_detail::selectedTool() != nullptr) {

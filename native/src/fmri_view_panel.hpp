@@ -120,7 +120,7 @@ inline std::wstring fmtNum(double v, int digits = 2) {
 }
 
 inline void drawSmallBtn(HDC dc, RECT r, const wchar_t* text, bool active, HFONT font) {
-  HBRUSH b = CreateSolidBrush(active ? RGB(44, 84, 140) : RGB(34, 44, 62));
+  HBRUSH b = CreateSolidBrush(active ? ui_tokens::kAccentActiveFill : ui_tokens::kSurfacePill);
   HPEN p = CreatePen(PS_SOLID, 1, active ? RGB(96, 165, 250) : RGB(58, 72, 96));
   HGDIOBJ ob = SelectObject(dc, b);
   HGDIOBJ op = SelectObject(dc, p);
@@ -277,8 +277,8 @@ inline std::wstring fmriThrValueLabel(const pet::fmri::Thresholds& t) {
 inline void drawFmriPanel(HDC dc, FmriViewState& st, int left, int top, int panelW, int height) {
   st.hits.clear();
   st.panelRect = RECT{left, top, left + panelW, height};
-  fillRc(dc, st.panelRect, RGB(14, 18, 28));
-  HPEN divPen = CreatePen(PS_SOLID, 1, RGB(34, 46, 68));
+  fillRc(dc, st.panelRect, ui_tokens::kSurfaceElevated);
+  HPEN divPen = CreatePen(PS_SOLID, 1, ui_tokens::kBorderHairline);
   HGDIOBJ oldP = SelectObject(dc, divPen);
   MoveToEx(dc, left, top, nullptr);
   LineTo(dc, left, height);

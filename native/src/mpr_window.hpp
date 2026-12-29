@@ -2967,7 +2967,7 @@ inline void drawCprRefPanes(HDC dc) {
       DeleteObject(crossPen);
     }
 
-    HPEN borderPen = CreatePen(PS_SOLID, 1, RGB(55, 55, 55));
+    HPEN borderPen = CreatePen(PS_SOLID, 1, ui_tokens::kBorderPaneGrid);
     HGDIOBJ oldPen = SelectObject(dc, borderPen);
     HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
     Rectangle(dc, r.left, r.top, r.right, r.bottom);
@@ -3078,7 +3078,7 @@ inline double cprMaxPan() {
 }
 
 inline void drawWindow(HDC mem, const RECT& client) {
-  HBRUSH bg = CreateSolidBrush(RGB(12, 12, 12));
+  HBRUSH bg = CreateSolidBrush(ui_tokens::kCanvasBg);
   FillRect(mem, &client, bg);
   DeleteObject(bg);
   layoutRects(client.right, client.bottom);

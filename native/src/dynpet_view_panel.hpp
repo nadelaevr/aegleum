@@ -513,7 +513,7 @@ inline void drawTacPlot(
   HBRUSH bg = CreateSolidBrush(RGB(10, 14, 22));
   FillRect(dc, &box, bg);
   DeleteObject(bg);
-  HPEN brd = CreatePen(PS_SOLID, 1, RGB(34, 46, 68));
+  HPEN brd = CreatePen(PS_SOLID, 1, ui_tokens::kBorderHairline);
   HGDIOBJ oldP = SelectObject(dc, brd);
   HGDIOBJ oldB = SelectObject(dc, GetStockObject(NULL_BRUSH));
   Rectangle(dc, box.left, box.top, box.right, box.bottom);
@@ -825,7 +825,7 @@ inline void drawTacPlot(
       std::swprintf(info, 192, L"t=%.1f мин", dv.timePointsMin[bestIdx]);
     }
     RECT pill{ox + 4, oy + ph - 20, std::min<int>(ox + pw - 4, ox + 305), oy + ph - 3};
-    HBRUSH pb = CreateSolidBrush(RGB(18, 25, 38));
+    HBRUSH pb = CreateSolidBrush(ui_tokens::kSurfaceElevated);
     FillRect(dc, &pill, pb);
     DeleteObject(pb);
     SetTextColor(dc, RGB(230, 238, 250));

@@ -2919,11 +2919,11 @@ inline void drawModuleResultBar(HDC dc, int width, int height) {
   const int top = kPanelHeight + (g_tabs.size() > 1 ? kTabBarHeight : 0);
   const int bottom = top + kModuleResultBarH;
   RECT bar{0, top, width, bottom};
-  HBRUSH bg = CreateSolidBrush(RGB(22, 27, 36));
+  HBRUSH bg = CreateSolidBrush(ui_tokens::kSurfaceElevated);
   FillRect(dc, &bar, bg);
   DeleteObject(bg);
 
-  HPEN line = CreatePen(PS_SOLID, 1, RGB(46, 56, 74));
+  HPEN line = CreatePen(PS_SOLID, 1, ui_tokens::kBorderHairline);
   HGDIOBJ op = SelectObject(dc, line);
   MoveToEx(dc, 0, bottom - 1, nullptr);
   LineTo(dc, width, bottom - 1);
@@ -2951,14 +2951,15 @@ inline void drawModuleResultBar(HDC dc, int width, int height) {
     if (x + kBtnW > width - 8) return;
     RECT r{x, by0, x + kBtnW, by1};
     const bool hovered = !disabled && (tab->hoverBtn == btnId);
-    COLORREF fill = accent ? (hovered ? RGB(56, 128, 228) : RGB(42, 114, 214))
-                           : (active ? (hovered ? RGB(54, 88, 136) : RGB(44, 72, 112))
-                                     : (hovered ? RGB(44, 54, 72) : RGB(32, 39, 52)));
-    COLORREF border = accent ? RGB(96, 166, 252)
-                             : (active ? RGB(92, 152, 236)
-                                       : (hovered ? RGB(90, 110, 140) : RGB(56, 68, 86)));
-    COLORREF iconCol = disabled ? RGB(96, 108, 126)
-                                : (accent || active || hovered ? RGB(242, 248, 255) : RGB(194, 208, 228));
+    COLORREF fill = accent ? (hovered ? ui_tokens::kAccentActiveHov : ui_tokens::kAccentActiveFill)
+                           : (active ? (hovered ? ui_tokens::kAccentActiveHov : ui_tokens::kAccentActiveFill)
+                                     : (hovered ? ui_tokens::kSurfaceHover : ui_tokens::kSurfacePill));
+    COLORREF border = accent ? ui_tokens::kAccent
+                             : (active ? ui_tokens::kAccent
+                                       : (hovered ? ui_tokens::kBorderHover : ui_tokens::kBorderSubtle));
+    COLORREF iconCol = disabled ? ui_tokens::kTextDisabled
+                                : (accent || active ? ui_tokens::kAccentBright
+                                                    : (hovered ? ui_tokens::kTextPrimary : RGB(194, 206, 220)));
     HBRUSH b = CreateSolidBrush(fill);
     HPEN p = CreatePen(PS_SOLID, 1, border);
     HGDIOBJ ob = SelectObject(dc, b);
@@ -2980,10 +2981,12 @@ inline void drawModuleResultBar(HDC dc, int width, int height) {
     if (x + w > width - 8) return;
     RECT r{x, by0 + 1, x + w, by1 - 1};
     const bool hovered = !disabled && !isValue && (tab->hoverBtn == btnId);
-    COLORREF fill = isValue ? RGB(20, 25, 34)
-                            : (hovered ? RGB(52, 64, 86) : RGB(34, 42, 56));
-    COLORREF border = isValue ? RGB(50, 62, 80) : (hovered ? RGB(92, 116, 150) : RGB(58, 70, 90));
-    COLORREF fg = disabled ? RGB(96, 108, 126) : (isValue ? RGB(226, 238, 255) : RGB(214, 226, 244));
+    COLORREF fill = isValue ? ui_tokens::kChromeBg
+                            : (hovered ? ui_tokens::kSurfaceHover : ui_tokens::kSurfacePill);
+    COLORREF border = isValue ? ui_tokens::kBorderSubtle
+                              : (hovered ? ui_tokens::kBorderHover : ui_tokens::kBorderSubtle);
+    COLORREF fg = disabled ? ui_tokens::kTextDisabled
+                           : (isValue ? ui_tokens::kTextHud : ui_tokens::kTextPrimary);
     HBRUSH b = CreateSolidBrush(fill);
     HPEN p = CreatePen(PS_SOLID, 1, border);
     HGDIOBJ ob = SelectObject(dc, b);
@@ -4671,11 +4674,11 @@ inline void drawModuleReportPanel(HDC dc, int width, int height) {
   RECT panel{left, top, width, height};
   tab->reportArea = panel;
 
-  HBRUSH bg = CreateSolidBrush(RGB(18, 22, 30));
+  HBRUSH bg = CreateSolidBrush(ui_tokens::kSurfaceElevated);
   FillRect(dc, &panel, bg);
   DeleteObject(bg);
 
-  HPEN sep = CreatePen(PS_SOLID, 1, RGB(46, 56, 74));
+  HPEN sep = CreatePen(PS_SOLID, 1, ui_tokens::kBorderHairline);
   HGDIOBJ op = SelectObject(dc, sep);
   MoveToEx(dc, left, top, nullptr);
   LineTo(dc, left, height);
