@@ -9,7 +9,7 @@ own window.
 
 See also: [installing modules](modules-install.md) and the
 [module package format](module-package.md). This description matches
-Aegleum 1.2.8.
+Aegleum 1.2.9.
 
 ## Contents
 
