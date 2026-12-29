@@ -4107,7 +4107,7 @@ void updateTitle(HWND window, double fps) {
   // Форматирование без printf-семейства: у MSVC и MinGW разные сигнатуры.
   const int whole = static_cast<int>(fps);
   const int tenth = static_cast<int>((fps - static_cast<double>(whole)) * 10.0);
-  std::wstring text = L"Aegleum 1.2.9";
+  std::wstring text = L"Aegleum 1.3.0";
   if (emptyViewport()) {
     SetWindowTextW(window, text.c_str());
     return;
@@ -5543,7 +5543,7 @@ PanelButton g_panelButtons[kActionCount] = {
     {L"Измерение угла (3 точки): A → вершина B → C", kActionAngle, {}, false, true},
     {L"Стрелка-указатель: тяните ЛКМ от хвоста к острию", kActionArrow, {}, false, true},
     {L"Рисование карандашом: свободный штрих (Esc — выход)", kActionPencil, {}, false, true},
-    {L"О приложении (Aegleum 1.2.9)", kActionAbout, {}, true},
+    {L"О приложении (Aegleum 1.3.0)", kActionAbout, {}, true},
     {L"Язык интерфейса: EN / RU", kActionLanguage, {}, false},
 };
 
@@ -14804,7 +14804,7 @@ void openFromUi(const std::wstring& path) {
   bool ok = false;
   if (isNifti) ok = openNiftiAsSeries(path, false);
   else ok = openLocalStudyPath(path);
-  if (ok && !isNifti) SetWindowTextW(g_state.window, L"Aegleum 1.2.9");
+  if (ok && !isNifti) SetWindowTextW(g_state.window, L"Aegleum 1.3.0");
   endLoadProgress();
   g_loading = false;
 }
@@ -14944,7 +14944,7 @@ void openDroppedStudy(const std::vector<std::wstring>& paths) {
   }
   endLoadProgress();
   g_loading = false;
-  if (opened) SetWindowTextW(g_state.window, L"Aegleum 1.2.9");
+  if (opened) SetWindowTextW(g_state.window, L"Aegleum 1.3.0");
 }
 
 // t88u: системный курсор при активном 3D-курсоре.
@@ -24710,7 +24710,7 @@ void showAboutDialog(HWND parent) {
     gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
   }
   gtk_about_dialog_set_program_name(GTK_ABOUT_DIALOG(dlg), "Aegleum");
-  gtk_about_dialog_set_version(GTK_ABOUT_DIALOG(dlg), "1.2.9");
+  gtk_about_dialog_set_version(GTK_ABOUT_DIALOG(dlg), "1.3.0");
   gtk_about_dialog_set_comments(GTK_ABOUT_DIALOG(dlg),
       i18n::trU8("Native PET/CT & MRI DICOM Viewer\nМосква, 2026\n"
                 "Только для исследовательских и учебных целей. Не является медицинским изделием "
@@ -24825,7 +24825,7 @@ void showAboutDialog(HWND parent) {
                               22, 22, 64, 64, dlg, nullptr, inst, nullptr);
     if (ic) SendMessageW(ic, STM_SETICON, reinterpret_cast<WPARAM>(st.icon), 0);
   }
-  addStatic(L"Aegleum 1.2.9", 104, 22, 350, 28, st.titleFont);
+  addStatic(L"Aegleum 1.3.0", 104, 22, 350, 28, st.titleFont);
   addStatic(L"Native PET/CT & MRI DICOM Viewer", 104, 52, 350, 20, st.bodyFont);
   addStatic(L"Разработчик: Rostislav Nadelyaev", 104, 82, 350, 20, st.bodyFont);
   addStatic(L"Москва, 2026", 104, 104, 350, 20, st.bodyFont);
@@ -25243,7 +25243,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
   if (options.sized) showCommand = SW_SHOW;
 #endif
   AdjustWindowRect(&desired, WS_OVERLAPPEDWINDOW, FALSE);
-  HWND window = CreateWindowExW(0, windowClass.lpszClassName, L"Aegleum 1.2.9",
+  HWND window = CreateWindowExW(0, windowClass.lpszClassName, L"Aegleum 1.3.0",
                                 WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                                 desired.right - desired.left, desired.bottom - desired.top,
                                 nullptr, nullptr, instance, nullptr);
