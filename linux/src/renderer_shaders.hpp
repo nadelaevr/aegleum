@@ -131,8 +131,8 @@ float presetCutoffT(int preset) {
     if (preset <= 0) return 0.44;
     if (preset == 1) return 0.39;
     if (preset == 2) return 0.30;
-    if (preset == 3) return 0.10;
-    if (preset == 5) return 0.28;
+    if (preset == 3) return 0.04;
+    if (preset == 5) return 0.22;
     return 0.22;
 }
 
@@ -186,20 +186,20 @@ vec4 transferFunction(float t, int preset) {
             a = 0.48 + 0.44 * u;
             rgb = mix(vec3(0.91, 0.62, 0.50), vec3(0.98, 0.94, 0.86), u);
         }
-    } else if (preset == 3) { // Lungs
-        if (t < 0.10) return vec4(0.0);
+    } else if (preset == 3) { // Lungs / thorax
+        if (t < 0.04) return vec4(0.0);
         if (t < 0.32) {
-            float u = (t - 0.10) / 0.22;
-            a = 0.26 * u * u;
-            rgb = mix(vec3(0.14, 0.48, 0.68), vec3(0.35, 0.80, 0.88), u);
-        } else if (t < 0.62) {
-            float u = (t - 0.32) / 0.30;
-            a = 0.26 + 0.36 * u;
-            rgb = mix(vec3(0.72, 0.54, 0.28), vec3(0.95, 0.78, 0.45), u);
+            float u = (t - 0.04) / 0.28;
+            a = 0.07 * u * u;
+            rgb = mix(vec3(0.28, 0.56, 0.88), vec3(0.48, 0.66, 0.94), u);
+        } else if (t < 0.68) {
+            float u = (t - 0.32) / 0.36;
+            a = 0.07 + 0.42 * u;
+            rgb = mix(vec3(0.88, 0.52, 0.34), vec3(0.98, 0.78, 0.52), u);
         } else {
-            float u = (t - 0.62) / 0.38;
-            a = 0.62 + 0.30 * u;
-            rgb = mix(vec3(0.94, 0.88, 0.80), vec3(1.00, 0.98, 0.94), u);
+            float u = (t - 0.68) / 0.32;
+            a = 0.49 + 0.36 * u;
+            rgb = mix(vec3(0.84, 0.36, 0.26), vec3(0.96, 0.90, 0.80), u);
         }
     } else if (preset == 4) { // Skin
         if (t < 0.22) return vec4(0.0);
@@ -212,20 +212,20 @@ vec4 transferFunction(float t, int preset) {
             a = 0.55 + 0.40 * u;
             rgb = mix(vec3(0.94, 0.78, 0.66), vec3(0.99, 0.92, 0.84), u);
         }
-    } else { // Brain (3D T1 MRI)
-        if (t < 0.28) return vec4(0.0);
-        if (t < 0.54) {
-            float u = (t - 0.28) / 0.26;
-            a = 0.76 * u * u;
-            rgb = mix(vec3(0.76, 0.54, 0.48), vec3(0.88, 0.72, 0.64), u);
-        } else if (t < 0.84) {
-            float u = (t - 0.54) / 0.30;
-            a = 0.76 + 0.16 * u;
-            rgb = mix(vec3(0.88, 0.72, 0.64), vec3(0.96, 0.90, 0.84), u);
+    } else { // Brain (3D T1 MRI after skull-strip)
+        if (t < 0.22) return vec4(0.0);
+        if (t < 0.50) {
+            float u = (t - 0.22) / 0.28;
+            a = 0.78 * u * u;
+            rgb = mix(vec3(0.80, 0.58, 0.52), vec3(0.90, 0.74, 0.67), u);
+        } else if (t < 0.85) {
+            float u = (t - 0.50) / 0.35;
+            a = 0.78 + 0.18 * u;
+            rgb = mix(vec3(0.90, 0.74, 0.67), vec3(0.97, 0.92, 0.87), u);
         } else {
-            float u = (t - 0.84) / 0.16;
-            a = 0.92 - 0.40 * u;
-            rgb = mix(vec3(0.96, 0.90, 0.84), vec3(0.96, 0.86, 0.68), u);
+            float u = (t - 0.85) / 0.15;
+            a = 0.96 + 0.04 * u;
+            rgb = mix(vec3(0.97, 0.92, 0.87), vec3(0.99, 0.96, 0.92), u);
         }
     }
     return vec4(rgb, clamp(a * windowParams.y, 0.0, 1.0));
@@ -340,6 +340,10 @@ void main() {
             t = max(enter, t - (kSkip - 1.0));
             continue;
         }
+        if (preset == 3 && hu < -920.0) {
+            emptyRun = min(emptyRun + 1, 16);
+            continue;
+        }
         emptyRun = 0;
         vec4 tf = transferFunction(clamp((hu - lower) * valueScale, 0.0, 1.0), preset);
         float aRef = clamp(tf.a, 0.0, 0.9995);
@@ -406,11 +410,25 @@ bool isCutOut(vec3 p, bool cutOn) {
     return textureLod(cutMask, (p + 0.5) / dims.xyz, 0.0).r < 0.5;
 }
 
+float halton(uint idx, uint base) {
+    float f = 1.0;
+    float r = 0.0;
+    uint i = idx + 1u;
+    for (int k = 0; k < 12; ++k) {
+        if (i == 0u) break;
+        f /= float(base);
+        r += f * float(i % base);
+        i /= base;
+    }
+    return r;
+}
+
 vec3 outwardGradientAt(vec3 p, vec3 invSpacing) {
-    float gx = sampleAt(p + vec3(1.0, 0.0, 0.0)) - sampleAt(p - vec3(1.0, 0.0, 0.0));
-    float gy = sampleAt(p + vec3(0.0, 1.0, 0.0)) - sampleAt(p - vec3(0.0, 1.0, 0.0));
-    float gz = sampleAt(p + vec3(0.0, 0.0, 1.0)) - sampleAt(p - vec3(0.0, 0.0, 1.0));
-    return -0.5 * vec3(gx * invSpacing.x, gy * invSpacing.y, gz * invSpacing.z);
+    const float h = 1.25;
+    float gx = sampleAt(p + vec3(h, 0.0, 0.0)) - sampleAt(p - vec3(h, 0.0, 0.0));
+    float gy = sampleAt(p + vec3(0.0, h, 0.0)) - sampleAt(p - vec3(0.0, h, 0.0));
+    float gz = sampleAt(p + vec3(0.0, 0.0, h)) - sampleAt(p - vec3(0.0, 0.0, h));
+    return (-0.5 / h) * vec3(gx * invSpacing.x, gy * invSpacing.y, gz * invSpacing.z);
 }
 
 bool intersectBox(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax, out float t0, out float t1) {
@@ -510,26 +528,26 @@ CinMat cinematicTF(float t, int preset) {
             m.rough = 0.24;
             m.spec = 0.45;
         }
-    } else if (preset == 1) {
-        if (t < 0.28) return m;
-        if (t < 0.42) {
-            float u = (t - 0.28) / 0.14;
-            m.density = 0.18 * u * u;
-            m.albedo = mix(vec3(0.56, 0.13, 0.10), vec3(0.78, 0.22, 0.16), u);
-            m.rough = 0.42;
-            m.spec = 0.28;
+    } else if (preset == 1) { // Angio / CTA
+        if (t < 0.33) return m;
+        if (t < 0.44) {
+            float u = (t - 0.33) / 0.11;
+            m.density = 0.08 * u * u;
+            m.albedo = mix(vec3(0.58, 0.11, 0.09), vec3(0.86, 0.24, 0.16), u);
+            m.rough = 0.34;
+            m.spec = 0.35;
         } else if (t < 0.68) {
-            float u = (t - 0.42) / 0.26;
-            m.density = 0.18 + 0.68 * u;
-            m.albedo = mix(vec3(0.84, 0.14, 0.10), vec3(0.95, 0.66, 0.48), u);
-            m.rough = 0.22;
-            m.spec = 0.50;
+            float u = (t - 0.44) / 0.24;
+            m.density = 0.08 + 0.78 * u;
+            m.albedo = mix(vec3(0.96, 0.24, 0.16), vec3(1.00, 0.82, 0.68), u);
+            m.rough = 0.16;
+            m.spec = 0.68;
         } else {
             float u = (t - 0.68) / 0.32;
             m.density = 0.86 + 0.14 * u;
-            m.albedo = mix(vec3(0.95, 0.88, 0.76), vec3(0.99, 0.97, 0.93), u);
-            m.rough = 0.24;
-            m.spec = 0.45;
+            m.albedo = mix(vec3(0.94, 0.89, 0.80), vec3(0.98, 0.96, 0.91), u);
+            m.rough = 0.34;
+            m.spec = 0.28;
         }
     } else if (preset == 2) {
         if (t < 0.26) return m;
@@ -546,26 +564,26 @@ CinMat cinematicTF(float t, int preset) {
             m.rough = 0.28;
             m.spec = 0.40;
         }
-    } else if (preset == 3) {
-        if (t < 0.09) return m;
-        if (t < 0.30) {
-            float u = (t - 0.09) / 0.21;
-            m.density = 0.16 * u * u;
-            m.albedo = mix(vec3(0.16, 0.40, 0.68), vec3(0.42, 0.70, 0.88), u);
-            m.rough = 0.50;
-            m.spec = 0.18;
-        } else if (t < 0.60) {
-            float u = (t - 0.30) / 0.30;
-            m.density = 0.16 + 0.48 * u;
-            m.albedo = mix(vec3(0.76, 0.42, 0.28), vec3(0.94, 0.74, 0.46), u);
-            m.rough = 0.32;
-            m.spec = 0.35;
+    } else if (preset == 3) { // Thorax / Lungs
+        if (t < 0.04) return m;
+        if (t < 0.32) {
+            float u = (t - 0.04) / 0.28;
+            m.density = 0.055 * u * u;
+            m.albedo = mix(vec3(0.28, 0.54, 0.88), vec3(0.50, 0.66, 0.94), u);
+            m.rough = 0.55;
+            m.spec = 0.14;
+        } else if (t < 0.68) {
+            float u = (t - 0.32) / 0.36;
+            m.density = 0.055 + 0.46 * u;
+            m.albedo = mix(vec3(0.88, 0.50, 0.32), vec3(0.98, 0.76, 0.50), u);
+            m.rough = 0.28;
+            m.spec = 0.42;
         } else {
-            float u = (t - 0.60) / 0.40;
-            m.density = 0.64 + 0.36 * u;
-            m.albedo = mix(vec3(0.94, 0.88, 0.79), vec3(0.99, 0.97, 0.93), u);
-            m.rough = 0.25;
-            m.spec = 0.45;
+            float u = (t - 0.68) / 0.32;
+            m.density = 0.515 + 0.38 * u;
+            m.albedo = mix(vec3(0.82, 0.32, 0.22), vec3(0.96, 0.90, 0.80), u);
+            m.rough = 0.28;
+            m.spec = 0.36;
         }
     } else if (preset == 4) {
         if (t < 0.21) return m;
@@ -582,26 +600,26 @@ CinMat cinematicTF(float t, int preset) {
             m.rough = 0.35;
             m.spec = 0.28;
         }
-    } else {
-        if (t < 0.28) return m;
-        if (t < 0.54) {
-            float u = (t - 0.28) / 0.26;
-            m.density = 0.74 * u * u;
-            m.albedo = mix(vec3(0.74, 0.50, 0.44), vec3(0.88, 0.71, 0.63), u);
-            m.rough = 0.34;
-            m.spec = 0.34;
-        } else if (t < 0.84) {
-            float u = (t - 0.54) / 0.30;
-            m.density = 0.74 + 0.22 * u;
-            m.albedo = mix(vec3(0.88, 0.71, 0.63), vec3(0.96, 0.90, 0.84), u);
+    } else { // Brain (3D T1 MRI after skull-strip)
+        if (t < 0.22) return m;
+        if (t < 0.50) {
+            float u = (t - 0.22) / 0.28;
+            m.density = 0.78 * u * u;
+            m.albedo = mix(vec3(0.80, 0.58, 0.52), vec3(0.90, 0.74, 0.67), u);
+            m.rough = 0.32;
+            m.spec = 0.32;
+        } else if (t < 0.85) {
+            float u = (t - 0.50) / 0.35;
+            m.density = 0.78 + 0.18 * u;
+            m.albedo = mix(vec3(0.90, 0.74, 0.67), vec3(0.97, 0.92, 0.87), u);
             m.rough = 0.28;
-            m.spec = 0.38;
+            m.spec = 0.36;
         } else {
-            float u = (t - 0.84) / 0.16;
-            m.density = 0.96 - 0.44 * u;
-            m.albedo = mix(vec3(0.96, 0.90, 0.84), vec3(0.95, 0.84, 0.66), u);
-            m.rough = 0.36;
-            m.spec = 0.25;
+            float u = (t - 0.85) / 0.15;
+            m.density = 0.96 + 0.04 * u;
+            m.albedo = mix(vec3(0.97, 0.92, 0.87), vec3(0.99, 0.96, 0.92), u);
+            m.rough = 0.30;
+            m.spec = 0.32;
         }
     }
     return m;
@@ -619,7 +637,9 @@ float ratioTransmittance(vec3 roMm, vec3 rdMm, vec3 bminMm, vec3 bmaxMm,
         if (t >= t1) break;
         vec3 pIdx = (roMm + rdMm * t) * invSpacing;
         if (!insideVolume(pIdx) || isCutOut(pIdx, cutOn)) continue;
-        float tNorm = clamp((sampleAt(pIdx) - lower) * valueScale, 0.0, 1.0);
+        float rawVal = sampleAt(pIdx);
+        if (preset == 3 && rawVal < -920.0) continue;
+        float tNorm = clamp((rawVal - lower) * valueScale, 0.0, 1.0);
         CinMat m = cinematicTF(tNorm, preset);
         T *= (1.0 - m.density);
         if (T < 0.01) return 0.0;
@@ -682,12 +702,16 @@ void main() {
 
     vec4 acc = (sampleOffset < 0.5) ? vec4(0.0) : imageLoad(accum, id);
 
+    uint cpSeed = pcgHash(uint(id.x) * 73856093u ^ uint(id.y) * 19349663u ^ 0x517CC1B7u);
+    float cpX = rand01(cpSeed);
+    float cpY = rand01(cpSeed);
+
     vec3 passSum = vec3(0.0);
     for (int s = 0; s < sppThisPass; ++s) {
         uint rng = pcgHash(uint(id.x) * 1973u ^ uint(id.y) * 9277u ^ (passSeed * 26699u + uint(s) * 31847u) ^ 0x9E3779B9u);
-
-        float jx = rand01(rng) - 0.5;
-        float jy = rand01(rng) - 0.5;
+        uint sampleIdx = uint(max(sampleOffset, 0.0)) + uint(s);
+        float jx = fract(halton(sampleIdx, 2u) + cpX) - 0.5;
+        float jy = fract(halton(sampleIdx, 3u) + cpY) - 0.5;
         vec3 pixIdx = origin.xyz + rightStep.xyz * (float(id.x) + jx) + upStep.xyz * (float(id.y) + jy);
         vec3 roMm = pixIdx * spacing;
         vec3 rdMm = camFwd;
@@ -722,7 +746,9 @@ void main() {
                 posMm = roMm + rdMm * t;
                 posIdx = posMm * invSpacing;
                 if (!insideVolume(posIdx) || isCutOut(posIdx, cutOn)) continue;
-                float tNorm = clamp((sampleAt(posIdx) - lower) * valueScale, 0.0, 1.0);
+                float rawVal = sampleAt(posIdx);
+                if (preset == 3 && rawVal < -920.0) continue;
+                float tNorm = clamp((rawVal - lower) * valueScale, 0.0, 1.0);
                 mat = cinematicTF(tNorm, preset);
                 if (mat.density > 0.0 && rand01(rng) < mat.density) {
                     scattered = true;
@@ -806,6 +832,62 @@ void main() {
     vec3 mapped = acesToneMap(hdr);
     vec3 srgb = pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
     imageStore(dest, id, vec4(srgb, 1.0));
+}
+)glsl";
+
+
+// Gentle 3x3 edge-preserving bilateral denoise pass on the accumulated Cinematic buffer.
+constexpr char cinematicDenoiseSource[] = R"glsl(
+layout(local_size_x=8, local_size_y=8) in;
+layout(rgba32f, binding=0) writeonly uniform image2D dest;
+layout(rgba32f, binding=1) readonly uniform image2D accum;
+layout(std140, binding=0) uniform TraceParams {
+    vec4 dims, origin, rightStep, upStep, forwardStep;
+    vec4 windowParams, lightParams, outputParams, extraParams;
+    vec4 clipMin, clipMax;
+};
+
+vec3 acesToneMap(vec3 x) {
+    const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+vec3 evalTone(vec4 acc) {
+    vec3 hdr = (acc.rgb / max(acc.a, 1.0)) * 1.25;
+    vec3 mapped = acesToneMap(hdr);
+    return pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
+}
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    int outW = int(outputParams.x);
+    int outH = int(outputParams.y);
+    if (id.x >= outW || id.y >= outH) return;
+
+    vec4 centerAcc = imageLoad(accum, id);
+    vec3 center = evalTone(centerAcc);
+    float spp = max(centerAcc.a, 1.0);
+
+    float sigmaR = mix(0.13, 0.048, clamp((spp - 16.0) / 240.0, 0.0, 1.0));
+    float invTwoSigmaR2 = 0.5 / max(sigmaR * sigmaR, 1e-5);
+
+    vec3 sum = vec3(0.0);
+    float wSum = 0.0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        int ny = clamp(id.y + dy, 0, outH - 1);
+        for (int dx = -1; dx <= 1; ++dx) {
+            int nx = clamp(id.x + dx, 0, outW - 1);
+            vec3 nb = evalTone(imageLoad(accum, ivec2(nx, ny)));
+            vec3 diff = nb - center;
+            float dist2 = dot(diff, diff);
+            float wSpatial = (dx == 0 && dy == 0) ? 1.0 : ((dx == 0 || dy == 0) ? 0.60 : 0.36);
+            float w = wSpatial * exp(-dist2 * invTwoSigmaR2);
+            sum += nb * w;
+            wSum += w;
+        }
+    }
+
+    imageStore(dest, id, vec4(sum / max(wSum, 1e-5), 1.0));
 }
 )glsl";
 

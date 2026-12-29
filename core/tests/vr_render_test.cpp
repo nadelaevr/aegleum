@@ -39,8 +39,20 @@ int main() {
     check(calc.a >= vessel.a, "Angio opacity monotonic (no discontinuity)");
     check(calc.r > 0.95f && calc.g > 0.90f && calc.b > 0.82f, "Angio calcification/bone ivory");
 
-    // Monotonic opacity across all 5 presets
-    for (int p = 0; p < 5; ++p) {
+    // Lungs: default window lower >= -920 HU (strictly above -1000 HU air & -1024 HU padding)
+    {
+      const auto lw = pet::vrPresetDefaultWindow(3);
+      const double lowerHu = lw.level - 0.5 * lw.width;
+      check(lowerHu >= -920.5, "Lungs default lower HU strictly above outside air");
+      check(pet::evalVrTransferFunction(0.03f, 3).a == 0.0f, "Lungs below 0.04 cutoff transparent");
+      const auto paren = pet::evalVrTransferFunction(0.20f, 3);
+      check(paren.a > 0.0f && paren.a < 0.08f && paren.b > paren.r, "Lungs parenchyma airy ice-blue");
+      const auto pulmVess = pet::evalVrTransferFunction(0.55f, 3);
+      check(pulmVess.a > 0.20f && pulmVess.r > pulmVess.b, "Lungs pulmonary vessels warm peach/coral");
+    }
+
+    // Monotonic opacity across all 6 presets (including Brain)
+    for (int p = 0; p < 6; ++p) {
       float prevA = 0.0f;
       bool mono = true;
       for (int i = 0; i <= 100; ++i) {

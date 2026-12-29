@@ -160,7 +160,7 @@ void copyFrame(GLuint src, GLuint dst, int width, int height) {
 
 struct State {
   GLuint vao = 0, paramsBuffer = 0;
-  GLuint imageShader = 0, surfaceShader = 0, mprShader = 0, traceShader = 0, cinematicShader = 0;
+  GLuint imageShader = 0, surfaceShader = 0, mprShader = 0, traceShader = 0, cinematicShader = 0, cinematicDenoiseShader = 0;
   GLuint volumeTexture = 0, cutMaskTexture = 0, sliceTexture = 0, colourTexture = 0;
   GLuint mprTexture = 0, traceTexture = 0, cinematicAccumTexture = 0;
   GLuint panelTexture = 0, overlayTexture = 0, frameTexture = 0;
@@ -168,7 +168,7 @@ struct State {
 
   void release() {
     glUseProgram(0);
-    for (GLuint p : {imageShader, surfaceShader, mprShader, traceShader, cinematicShader}) {
+    for (GLuint p : {imageShader, surfaceShader, mprShader, traceShader, cinematicShader, cinematicDenoiseShader}) {
       if (p) glDeleteProgram(p);
     }
     glDeleteVertexArrays(1, &vao);
@@ -197,6 +197,8 @@ struct State {
     }
     std::string cinErr;
     cinematicShader = program("cinematic", GL_COMPUTE_SHADER, cinematicSource, cinErr);
+    std::string denErr;
+    cinematicDenoiseShader = program("cinematicDenoise", GL_COMPUTE_SHADER, cinematicDenoiseSource, denErr);
     return true;
   }
 
@@ -242,6 +244,20 @@ struct State {
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT |
                     GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
     return check("cinematic dispatch", error);
+  }
+
+  template <typename Params>
+  bool dispatchCinematicDenoise(GLuint shader, const Params& params, GLuint outputTex,
+                                GLuint accumTex, int width, int height, std::string& error) const {
+    if (!shader) return true;
+    glUseProgram(shader);
+    setParams(params);
+    glBindImageTexture(0, outputTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
+    glBindImageTexture(1, accumTex, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32F);
+    glDispatchCompute((width + 7) / 8, (height + 7) / 8, 1);
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT |
+                    GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+    return check("cinematic denoise dispatch", error);
   }
 
   void draw(GLuint shader, GLuint texture, int mode, int x, int y, int w, int h) const {

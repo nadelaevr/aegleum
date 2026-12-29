@@ -67,6 +67,7 @@
 #include "slice_report.hpp"
 #include "volume_projection.hpp"
 #include "pet/vr_render.hpp"
+#include "pet/mr_skull_strip.hpp"
 #include "volume_grid.hpp"
 #include "fusion.hpp"
 #include "measurements.hpp"
@@ -772,6 +773,7 @@ struct AppState
 #ifdef _WIN32
   ID3D11ComputeShader* traceShader = nullptr;
   ID3D11ComputeShader* cinematicShader = nullptr;
+  ID3D11ComputeShader* cinematicDenoiseShader = nullptr;
   ID3D11Buffer* traceParams = nullptr;
   ID3D11Texture2D* traceTexture = nullptr;
   ID3D11ShaderResourceView* traceView = nullptr;
@@ -1014,6 +1016,7 @@ void releaseAll() {
   release(g_state.traceView);
   release(g_state.traceTexture);
   release(g_state.traceParams);
+  release(g_state.cinematicDenoiseShader);
   release(g_state.cinematicShader);
   release(g_state.traceShader);
   release(g_state.mprUav);
@@ -1280,6 +1283,22 @@ bool compileShaders() {
                   : "cinematic shader compilation failed";
   }
   if (cinErrors) cinErrors->Release();
+
+  // Gentle 3x3 edge-preserving bilateral denoise pass for Cinematic Rendering.
+  ID3DBlob* denBlob = nullptr;
+  ID3DBlob* denErrors = nullptr;
+  hr = compile(pet_shader::kCinematicDenoiseShaderSource,
+               std::strlen(pet_shader::kCinematicDenoiseShaderSource),
+               "cinematic_denoise.hlsl", nullptr, nullptr, "CSCinematicDenoise", "cs_5_0",
+               0, 0, &denBlob, &denErrors);
+  if (SUCCEEDED(hr)) {
+    hr = g_state.device->CreateComputeShader(denBlob->GetBufferPointer(),
+                                             denBlob->GetBufferSize(), nullptr,
+                                             &g_state.cinematicDenoiseShader);
+  }
+  if (denBlob) denBlob->Release();
+  if (FAILED(hr)) g_state.cinematicDenoiseShader = nullptr;
+  if (denErrors) denErrors->Release();
 
   if (!g_state.traceParams) {
     D3D11_BUFFER_DESC traceDesc{};
@@ -2080,7 +2099,7 @@ bool ensureTraceTargets(int width, int height) {
 constexpr int kVol3dBarH = 34;  // t79u: одна компактная строка иконок
 struct Vol3dPanel {
   bool visible = false;
-  static constexpr int kCinematicTargetSpp = 256;
+  static constexpr int kCinematicTargetSpp = 512;
   int mode = 2;            // 0 MIP, 1 VR, 2 PET inverted MIP, 3 Cinematic
   int vrPreset = 0;        // 0 кости .. 5 мозг
   int cinematicSpp = 0;
@@ -2117,6 +2136,7 @@ struct Vol3dPanel {
   RECT scissorRect{};
   RECT cutUndoRect{};
   RECT cutResetRect{};
+  RECT skullStripRect{};
   RECT resetRect{};
   RECT statusRect{};
   std::wstring status;
@@ -2173,6 +2193,41 @@ void vol3dEnsureCutMaskForVolume() {
   g_vol3d.cutMaskVolW = g_state.volumeWidth;
   g_vol3d.cutMaskVolH = g_state.volumeHeight;
   g_vol3d.cutMaskVolD = g_state.volumeDepth;
+}
+
+bool vol3dIsMrLikeModality() {
+  const std::string& mod = g_state.series.modality;
+  return mod != "CT" && mod != "PT";
+}
+
+bool vol3dApplyMrSkullStrip(bool enable) {
+  if (!ensureVolume()) return false;
+  vol3dEnsureCutMaskForVolume();
+  if (enable) {
+    if (!g_vol3d.cutMask.hasBaseMask()) {
+      const pet::DicomSeries& series = g_state.series;
+      const double sx = series.columnSpacing > 0.0 ? series.columnSpacing : 1.0;
+      const double sy = series.pixelSpacing > 0.0 ? series.pixelSpacing : 1.0;
+      const double sz = sliceSpacingMm();
+      auto res = pet::mrSkullStrip(
+          g_state.volumeVoxels.data(),
+          g_state.volumeWidth, g_state.volumeHeight, g_state.volumeDepth,
+          sx, sy, sz,
+          g_vol3d.cutMask.maskW, g_vol3d.cutMask.maskH, g_vol3d.cutMask.maskD);
+      if (!res.ok) return false;
+      g_vol3d.cutMask.setBaseMask(std::move(res.mask), true);
+    } else {
+      g_vol3d.cutMask.setBaseMaskActive(true);
+    }
+  } else {
+    g_vol3d.cutMask.setBaseMaskActive(false);
+  }
+  std::string err;
+  uploadVol3dCutMask(err);
+  g_vol3d.cinematicSpp = 0;
+  g_vol3d.cinematicStateHash = 0;
+  g_state.sliceDirty = true;
+  return true;
 }
 
 void vol3dUndoCut() {
@@ -2337,7 +2392,7 @@ std::uint64_t computeCinematicHash(int outWidth, int outHeight) {
   mixU64(static_cast<std::uint64_t>(g_state.sliceCount));
   mixU64(static_cast<std::uint64_t>(g_vol3d.vrPreset));
   mixU64(g_vol3d.clipEnabled ? 1ULL : 0ULL);
-  mixU64(g_vol3d.cutMask.active() ? (1ULL + g_vol3d.cutMask.ops.size()) : 0ULL);
+  mixU64(g_vol3d.cutMask.active() ? (1ULL + g_vol3d.cutMask.revision) : 0ULL);
   mixU64(g_vol3d.interacting ? 1ULL : 0ULL);
   mixF32(static_cast<float>(g_state.mipYaw));
   mixF32(static_cast<float>(g_state.mipPitch));
@@ -2377,7 +2432,7 @@ bool dispatchCinematic(std::string& error) {
       vw = std::max<int>(cr.right - cr.left, 256);
       vh = std::max<int>(cr.bottom - cr.top - 48 - kVol3dBarH, 256);
     }
-    const int maxDim = g_vol3d.interacting ? 384 : 896;
+    const int maxDim = g_vol3d.interacting ? 384 : 1024;
     const int curMax = std::max(vw, vh);
     if (curMax > maxDim) {
       vw = std::max(256, vw * maxDim / curMax);
@@ -2402,8 +2457,9 @@ bool dispatchCinematic(std::string& error) {
     g_vol3d.cinematicSpp = 0;
     g_vol3d.cinematicStateHash = stateHash;
   }
+  const int batchSpp = (g_vol3d.cinematicSpp < 16) ? 4 : 8;
   const int sppThisPass =
-      g_vol3d.interacting ? 1 : std::min(4, Vol3dPanel::kCinematicTargetSpp - g_vol3d.cinematicSpp);
+      g_vol3d.interacting ? 1 : std::min(batchSpp, Vol3dPanel::kCinematicTargetSpp - g_vol3d.cinematicSpp);
   if (sppThisPass <= 0) {
     g_state.traceDisplay = true;
     return true;
@@ -2466,6 +2522,15 @@ bool dispatchCinematic(std::string& error) {
   g_state.context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
   g_state.context->Dispatch(static_cast<UINT>((outWidth + 7) / 8),
                             static_cast<UINT>((outHeight + 7) / 8), 1);
+  const int newSpp = g_vol3d.interacting
+                         ? 1
+                         : std::min(Vol3dPanel::kCinematicTargetSpp,
+                                    g_vol3d.cinematicSpp + sppThisPass);
+  if (!g_vol3d.interacting && newSpp >= 16 && g_state.cinematicDenoiseShader) {
+    g_state.context->CSSetShader(g_state.cinematicDenoiseShader, nullptr, 0);
+    g_state.context->Dispatch(static_cast<UINT>((outWidth + 7) / 8),
+                              static_cast<UINT>((outHeight + 7) / 8), 1);
+  }
   ID3D11UnorderedAccessView* noUavs[2] = {nullptr, nullptr};
   g_state.context->CSSetUnorderedAccessViews(0, 2, noUavs, nullptr);
   ID3D11ShaderResourceView* noViews[2] = {nullptr, nullptr};
@@ -2477,13 +2542,16 @@ bool dispatchCinematic(std::string& error) {
                                  g_state.cinematicAccumTexture, outWidth, outHeight, error)) {
     return false;
   }
-#endif
-  if (g_vol3d.interacting) {
-    g_vol3d.cinematicSpp = 1;
-  } else {
-    g_vol3d.cinematicSpp = std::min(Vol3dPanel::kCinematicTargetSpp,
+  const int newSpp = g_vol3d.interacting
+                         ? 1
+                         : std::min(Vol3dPanel::kCinematicTargetSpp,
                                     g_vol3d.cinematicSpp + sppThisPass);
+  if (!g_vol3d.interacting && newSpp >= 16 && g_state.cinematicDenoiseShader) {
+    g_state.dispatchCinematicDenoise(g_state.cinematicDenoiseShader, params, g_state.traceTexture,
+                                     g_state.cinematicAccumTexture, outWidth, outHeight, error);
   }
+#endif
+  g_vol3d.cinematicSpp = newSpp;
   g_state.traceDisplay = true;
   return true;
 }
@@ -5086,10 +5154,14 @@ void vol3dApplySmartDefaults() {
     g_vol3d.status = L"3D VR — Кости";
   } else {
     g_vol3d.mode = 1;
-    // MR (T1 FSPGR / MPRAGE / BRAVO): dedicated Brain preset with normalized percentile W/L.
+    // MR (T1 FSPGR / MPRAGE / BRAVO): dedicated Brain preset with normalized percentile W/L + skull-strip.
     g_vol3d.vrPreset = 5;
     vol3dApplyMrBrainWindow();
-    g_vol3d.status = L"3D VR — Мозг";
+    if (vol3dApplyMrSkullStrip(true)) {
+      g_vol3d.status = L"Череп убран (МРТ)";
+    } else {
+      g_vol3d.status = L"3D VR — Мозг";
+    }
   }
   g_vol3d.cinematicSpp = 0;
   g_vol3d.cinematicStateHash = 0;
@@ -18449,7 +18521,23 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     const COLORREF icon = hasCuts ? baseIcon : RGB(95, 108, 128);
     RECT& r = g_vol3d.cutResetRect;
     cube((r.left + r.right) / 2, (r.top + r.bottom) / 2 + 1, 0, false, icon);
+    x = r.right + 3;
+  }
+  // 16. Убрать череп (МРТ): компактная иконка полушарий мозга.
+  if (vol3dIsMrLikeModality()) {
+    const bool stripped = g_vol3d.cutMask.baseMaskActive;
+    const COLORREF icon = frame(g_vol3d.skullStripRect, 16, x, kBtnW, stripped);
+    RECT& r = g_vol3d.skullStripRect;
+    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    ellipse(cx - 8, cy - 6, cx + 1, cy + 6, CLR_INVALID, icon, 2);
+    ellipse(cx - 1, cy - 6, cx + 8, cy + 6, CLR_INVALID, icon, 2);
+    line(cx, cy - 5, cx, cy + 5, icon, 1);
+    line(cx - 5, cy - 1, cx - 2, cy - 1, icon, 1);
+    line(cx + 2, cy + 1, cx + 5, cy + 1, icon, 1);
     x = r.right + 9;
+  } else {
+    g_vol3d.skullStripRect = RECT{};
+    x += 6;
   }
   divider(x);
   // 10. Сброс вида: стрелка против часовой.
@@ -18477,6 +18565,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     case 12: right = L"3D-ножницы: ЛКМ — отрезать, ПКМ/Shift — оставить внутри (X)"; break;
     case 13: right = L"Отменить последний срез (Ctrl+Z)"; break;
     case 14: right = L"Восстановить весь объём"; break;
+    case 16: right = g_vol3d.cutMask.baseMaskActive ? L"Показать череп (МРТ)" : L"Убрать череп (МРТ)"; break;
     case 10: right = L"Сброс вида"; break;
     default: break;
   }
@@ -18523,6 +18612,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
       case 12: hr = &g_vol3d.scissorRect; break;
       case 13: hr = &g_vol3d.cutUndoRect; break;
       case 14: hr = &g_vol3d.cutResetRect; break;
+      case 16: hr = &g_vol3d.skullStripRect; break;
       case 10: hr = &g_vol3d.resetRect; break;
       default: break;
     }
@@ -18644,6 +18734,7 @@ int vol3dChromeHitId(int x, int y) {
   if (inside(g_vol3d.scissorRect, x, y)) return 12;
   if (inside(g_vol3d.cutUndoRect, x, y)) return 13;
   if (inside(g_vol3d.cutResetRect, x, y)) return 14;
+  if (inside(g_vol3d.skullStripRect, x, y)) return 16;
   if (inside(g_vol3d.resetRect, x, y)) return 10;
   return -1;
 }
@@ -18682,6 +18773,7 @@ bool handleVol3dPanelClick(int x, int y) {
           g_state.windowLevel = static_cast<float>(def.level);
         } else if (g_vol3d.vrPreset == 5) {
           vol3dApplyMrBrainWindow();
+          vol3dApplyMrSkullStrip(true);
         }
       }
       else if (g_vol3d.mode == 0) g_vol3d.mipMap = (g_vol3d.mipMap + 1) % 3;
@@ -18713,6 +18805,13 @@ bool handleVol3dPanelClick(int x, int y) {
     case 14:
       vol3dClearCuts();
       return true;
+    case 16: {
+      const bool next = !g_vol3d.cutMask.baseMaskActive;
+      if (vol3dApplyMrSkullStrip(next)) {
+        g_vol3d.status = next ? L"Череп убран (МРТ)" : L"Череп показан";
+      }
+      return true;
+    }
     case 5:
       g_state.mipYaw = 0.0;
       g_state.mipPitch = 0.0;

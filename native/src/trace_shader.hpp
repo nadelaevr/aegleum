@@ -88,8 +88,8 @@ float presetCutoffT(int preset)
     if (preset <= 0) return 0.44;
     if (preset == 1) return 0.39;
     if (preset == 2) return 0.30;
-    if (preset == 3) return 0.10;
-    if (preset == 5) return 0.28;
+    if (preset == 3) return 0.04;
+    if (preset == 5) return 0.22;
     return 0.22;
 }
 
@@ -148,20 +148,21 @@ float4 transferFunction(float t, int preset)
             rgb = lerp(float3(0.91, 0.62, 0.50), float3(0.98, 0.94, 0.86), u);
         }
     } else if (preset == 3) {
-        // Лёгкие / воздухоносные пути.
-        if (t < 0.10) { return float4(0, 0, 0, 0); }
+        // Лёгкие / грудная клетка: воздух < -920 HU прозрачен, нежная сине-голубая паренхима,
+        // тёплые персиково-золотистые лёгочные сосуды и бронхи, терракота/кость грудной стенки.
+        if (t < 0.04) { return float4(0, 0, 0, 0); }
         else if (t < 0.32) {
-            float u = (t - 0.10) / 0.22;
-            a = 0.26 * u * u;
-            rgb = lerp(float3(0.14, 0.48, 0.68), float3(0.35, 0.80, 0.88), u);
-        } else if (t < 0.62) {
-            float u = (t - 0.32) / 0.30;
-            a = 0.26 + 0.36 * u;
-            rgb = lerp(float3(0.72, 0.54, 0.28), float3(0.95, 0.78, 0.45), u);
+            float u = (t - 0.04) / 0.28;
+            a = 0.07 * u * u;
+            rgb = lerp(float3(0.28, 0.56, 0.88), float3(0.48, 0.66, 0.94), u);
+        } else if (t < 0.68) {
+            float u = (t - 0.32) / 0.36;
+            a = 0.07 + 0.42 * u;
+            rgb = lerp(float3(0.88, 0.52, 0.34), float3(0.98, 0.78, 0.52), u);
         } else {
-            float u = (t - 0.62) / 0.38;
-            a = 0.62 + 0.30 * u;
-            rgb = lerp(float3(0.94, 0.88, 0.80), float3(1.00, 0.98, 0.94), u);
+            float u = (t - 0.68) / 0.32;
+            a = 0.49 + 0.36 * u;
+            rgb = lerp(float3(0.84, 0.36, 0.26), float3(0.96, 0.90, 0.80), u);
         }
     } else if (preset == 4) {
         // Кожа / поверхность.
@@ -176,20 +177,20 @@ float4 transferFunction(float t, int preset)
             rgb = lerp(float3(0.94, 0.78, 0.66), float3(0.99, 0.92, 0.84), u);
         }
     } else {
-        // Мозг (Brain — 3D T1 MRI).
-        if (t < 0.28) { return float4(0, 0, 0, 0); }
-        else if (t < 0.54) {
-            float u = (t - 0.28) / 0.26;
-            a = 0.76 * u * u;
-            rgb = lerp(float3(0.76, 0.54, 0.48), float3(0.88, 0.72, 0.64), u);
-        } else if (t < 0.84) {
-            float u = (t - 0.54) / 0.30;
-            a = 0.76 + 0.16 * u;
-            rgb = lerp(float3(0.88, 0.72, 0.64), float3(0.96, 0.90, 0.84), u);
+        // Мозг (Brain — 3D T1 MRI after skull-strip).
+        if (t < 0.22) { return float4(0, 0, 0, 0); }
+        else if (t < 0.50) {
+            float u = (t - 0.22) / 0.28;
+            a = 0.78 * u * u;
+            rgb = lerp(float3(0.80, 0.58, 0.52), float3(0.90, 0.74, 0.67), u);
+        } else if (t < 0.85) {
+            float u = (t - 0.50) / 0.35;
+            a = 0.78 + 0.18 * u;
+            rgb = lerp(float3(0.90, 0.74, 0.67), float3(0.97, 0.92, 0.87), u);
         } else {
-            float u = (t - 0.84) / 0.16;
-            a = 0.92 - 0.40 * u;
-            rgb = lerp(float3(0.96, 0.90, 0.84), float3(0.96, 0.86, 0.68), u);
+            float u = (t - 0.85) / 0.15;
+            a = 0.96 + 0.04 * u;
+            rgb = lerp(float3(0.97, 0.92, 0.87), float3(0.99, 0.96, 0.92), u);
         }
     }
     return float4(rgb, saturate(a * windowParams.y));
@@ -197,12 +198,28 @@ float4 transferFunction(float t, int preset)
 
 // Outward physical-space surface gradient (accounting for anisotropic voxel spacing).
 // Negated because HU increases inward from air/tissue into vessel/bone.
+float halton(uint idx, uint base)
+{
+    float f = 1.0;
+    float r = 0.0;
+    uint i = idx + 1u;
+    [loop]
+    for (int k = 0; k < 12; ++k) {
+        if (i == 0u) break;
+        f /= (float)base;
+        r += f * (float)(i % base);
+        i /= base;
+    }
+    return r;
+}
+
 float3 outwardGradientAt(float3 index, float3 invSpacing)
 {
-    float gx = sampleAt(index + float3(1.0, 0.0, 0.0)) - sampleAt(index - float3(1.0, 0.0, 0.0));
-    float gy = sampleAt(index + float3(0.0, 1.0, 0.0)) - sampleAt(index - float3(0.0, 1.0, 0.0));
-    float gz = sampleAt(index + float3(0.0, 0.0, 1.0)) - sampleAt(index - float3(0.0, 0.0, 1.0));
-    return -0.5 * float3(gx * invSpacing.x, gy * invSpacing.y, gz * invSpacing.z);
+    const float h = 1.25;
+    float gx = sampleAt(index + float3(h, 0.0, 0.0)) - sampleAt(index - float3(h, 0.0, 0.0));
+    float gy = sampleAt(index + float3(0.0, h, 0.0)) - sampleAt(index - float3(0.0, h, 0.0));
+    float gz = sampleAt(index + float3(0.0, 0.0, h)) - sampleAt(index - float3(0.0, 0.0, h));
+    return (-0.5 / h) * float3(gx * invSpacing.x, gy * invSpacing.y, gz * invSpacing.z);
 }
 
 bool intersectBox(float3 ro, float3 rd, float3 bmin, float3 bmax, out float t0, out float t1)
@@ -346,6 +363,10 @@ void CSTrace(uint3 id : SV_DispatchThreadID)
             skipping = false;
             emptyRun = 0;
             t = max(tEnter, t - (kSkip - 1.0));
+            continue;
+        }
+        if (presetOrMap == 3 && hu < -920.0) {
+            emptyRun = min(emptyRun + 1, 16);
             continue;
         }
         emptyRun = 0;
@@ -548,26 +569,27 @@ CinMat cinematicTF(float t, int preset)
             m.spec = 0.45;
         }
     } else if (preset == 1) {
-        // Angio / Heart (translucent coral myocardium -> glossy crimson vessels -> ivory bone)
-        if (t < 0.28) return m;
-        if (t < 0.42) {
-            float u = (t - 0.28) / 0.14;
-            m.density = 0.18 * u * u;
-            m.albedo = lerp(float3(0.56, 0.13, 0.10), float3(0.78, 0.22, 0.16), u);
-            m.rough = 0.42;
-            m.spec = 0.28;
+        // Angio / CTA: zero headrest (< +127 HU), faint translucent deep crimson tissue,
+        // high-contrast glossy luminous arteries, clean matte-ivory cortical bone.
+        if (t < 0.33) return m;
+        if (t < 0.44) {
+            float u = (t - 0.33) / 0.11;
+            m.density = 0.08 * u * u;
+            m.albedo = lerp(float3(0.58, 0.11, 0.09), float3(0.86, 0.24, 0.16), u);
+            m.rough = 0.34;
+            m.spec = 0.35;
         } else if (t < 0.68) {
-            float u = (t - 0.42) / 0.26;
-            m.density = 0.18 + 0.68 * u;
-            m.albedo = lerp(float3(0.84, 0.14, 0.10), float3(0.95, 0.66, 0.48), u);
-            m.rough = 0.22;
-            m.spec = 0.50;
+            float u = (t - 0.44) / 0.24;
+            m.density = 0.08 + 0.78 * u;
+            m.albedo = lerp(float3(0.96, 0.24, 0.16), float3(1.00, 0.82, 0.68), u);
+            m.rough = 0.16;
+            m.spec = 0.68;
         } else {
             float u = (t - 0.68) / 0.32;
             m.density = 0.86 + 0.14 * u;
-            m.albedo = lerp(float3(0.95, 0.88, 0.76), float3(0.99, 0.97, 0.93), u);
-            m.rough = 0.24;
-            m.spec = 0.45;
+            m.albedo = lerp(float3(0.94, 0.89, 0.80), float3(0.98, 0.96, 0.91), u);
+            m.rough = 0.34;
+            m.spec = 0.28;
         }
     } else if (preset == 2) {
         // Soft Tissue / Organs
@@ -586,26 +608,27 @@ CinMat cinematicTF(float t, int preset)
             m.spec = 0.40;
         }
     } else if (preset == 3) {
-        // Thorax / Lungs (translucent blue-teal parenchyma -> terracotta vessels -> ivory ribs)
-        if (t < 0.09) return m;
-        if (t < 0.30) {
-            float u = (t - 0.09) / 0.21;
-            m.density = 0.16 * u * u;
-            m.albedo = lerp(float3(0.16, 0.40, 0.68), float3(0.42, 0.70, 0.88), u);
-            m.rough = 0.50;
-            m.spec = 0.18;
-        } else if (t < 0.60) {
-            float u = (t - 0.30) / 0.30;
-            m.density = 0.16 + 0.48 * u;
-            m.albedo = lerp(float3(0.76, 0.42, 0.28), float3(0.94, 0.74, 0.46), u);
-            m.rough = 0.32;
-            m.spec = 0.35;
+        // Thorax / Lungs: invisible air < -920 HU, airy ice-blue parenchyma,
+        // warm peach/coral-gold pulmonary vascular tree, terracotta/warm bone chest wall.
+        if (t < 0.04) return m;
+        if (t < 0.32) {
+            float u = (t - 0.04) / 0.28;
+            m.density = 0.055 * u * u;
+            m.albedo = lerp(float3(0.28, 0.54, 0.88), float3(0.50, 0.66, 0.94), u);
+            m.rough = 0.55;
+            m.spec = 0.14;
+        } else if (t < 0.68) {
+            float u = (t - 0.32) / 0.36;
+            m.density = 0.055 + 0.46 * u;
+            m.albedo = lerp(float3(0.88, 0.50, 0.32), float3(0.98, 0.76, 0.50), u);
+            m.rough = 0.28;
+            m.spec = 0.42;
         } else {
-            float u = (t - 0.60) / 0.40;
-            m.density = 0.64 + 0.36 * u;
-            m.albedo = lerp(float3(0.94, 0.88, 0.79), float3(0.99, 0.97, 0.93), u);
-            m.rough = 0.25;
-            m.spec = 0.45;
+            float u = (t - 0.68) / 0.32;
+            m.density = 0.515 + 0.38 * u;
+            m.albedo = lerp(float3(0.82, 0.32, 0.22), float3(0.96, 0.90, 0.80), u);
+            m.rough = 0.28;
+            m.spec = 0.36;
         }
     } else if (preset == 4) {
         // Skin / Surface
@@ -624,26 +647,26 @@ CinMat cinematicTF(float t, int preset)
             m.spec = 0.28;
         }
     } else {
-        // Brain (3D T1 MRI: transparent CSF/air, warm rose-tan cortex, pale cream white matter)
-        if (t < 0.28) return m;
-        if (t < 0.54) {
-            float u = (t - 0.28) / 0.26;
-            m.density = 0.74 * u * u;
-            m.albedo = lerp(float3(0.74, 0.50, 0.44), float3(0.88, 0.71, 0.63), u);
-            m.rough = 0.34;
-            m.spec = 0.34;
-        } else if (t < 0.84) {
-            float u = (t - 0.54) / 0.30;
-            m.density = 0.74 + 0.22 * u;
-            m.albedo = lerp(float3(0.88, 0.71, 0.63), float3(0.96, 0.90, 0.84), u);
+        // Brain (3D T1 MRI after skull-strip: crisp sulci/gyri, warm pinkish-beige cortex, pale cream WM)
+        if (t < 0.22) return m;
+        if (t < 0.50) {
+            float u = (t - 0.22) / 0.28;
+            m.density = 0.78 * u * u;
+            m.albedo = lerp(float3(0.80, 0.58, 0.52), float3(0.90, 0.74, 0.67), u);
+            m.rough = 0.32;
+            m.spec = 0.32;
+        } else if (t < 0.85) {
+            float u = (t - 0.50) / 0.35;
+            m.density = 0.78 + 0.18 * u;
+            m.albedo = lerp(float3(0.90, 0.74, 0.67), float3(0.97, 0.92, 0.87), u);
             m.rough = 0.28;
-            m.spec = 0.38;
+            m.spec = 0.36;
         } else {
-            float u = (t - 0.84) / 0.16;
-            m.density = 0.96 - 0.44 * u;
-            m.albedo = lerp(float3(0.96, 0.90, 0.84), float3(0.95, 0.84, 0.66), u);
-            m.rough = 0.36;
-            m.spec = 0.25;
+            float u = (t - 0.85) / 0.15;
+            m.density = 0.96 + 0.04 * u;
+            m.albedo = lerp(float3(0.97, 0.92, 0.87), float3(0.99, 0.96, 0.92), u);
+            m.rough = 0.30;
+            m.spec = 0.32;
         }
     }
     return m;
@@ -663,7 +686,9 @@ float ratioTransmittance(float3 roMm, float3 rdMm, float3 bminMm, float3 bmaxMm,
         if (t >= t1) break;
         float3 pIdx = (roMm + rdMm * t) * invSpacing;
         if (!insideVolume(pIdx) || isCutOut(pIdx, cutOn)) continue;
-        float tNorm = saturate((sampleAt(pIdx) - lower) * valueScale);
+        float rawVal = sampleAt(pIdx);
+        if (preset == 3 && rawVal < -920.0) continue;
+        float tNorm = saturate((rawVal - lower) * valueScale);
         CinMat m = cinematicTF(tNorm, preset);
         T *= (1.0 - m.density);
         if (T < 0.01) return 0.0;
@@ -730,12 +755,16 @@ void CSCinematic(uint3 id : SV_DispatchThreadID)
     uint accIdx = id.y * outW + id.x;
     float4 acc = (sampleOffset < 0.5) ? float4(0, 0, 0, 0) : accum[accIdx];
 
+    uint cpSeed = pcgHash(id.x * 73856093u ^ id.y * 19349663u ^ 0x517CC1B7u);
+    float cpX = rand01(cpSeed);
+    float cpY = rand01(cpSeed);
+
     float3 passSum = float3(0, 0, 0);
     for (int s = 0; s < sppThisPass; ++s) {
         uint rng = pcgHash(id.x * 1973u ^ id.y * 9277u ^ (passSeed * 26699u + (uint)s * 31847u) ^ 0x9E3779B9u);
-
-        float jx = rand01(rng) - 0.5;
-        float jy = rand01(rng) - 0.5;
+        uint sampleIdx = (uint)max(sampleOffset, 0.0) + (uint)s;
+        float jx = frac(halton(sampleIdx, 2u) + cpX) - 0.5;
+        float jy = frac(halton(sampleIdx, 3u) + cpY) - 0.5;
         float3 pixIdx = origin.xyz + rightStep.xyz * ((float)id.x + jx) + upStep.xyz * ((float)id.y + jy);
         float3 roMm = pixIdx * spacing;
         float3 rdMm = camFwd;
@@ -772,7 +801,9 @@ void CSCinematic(uint3 id : SV_DispatchThreadID)
                 posMm = roMm + rdMm * t;
                 posIdx = posMm * invSpacing;
                 if (!insideVolume(posIdx) || isCutOut(posIdx, cutOn)) continue;
-                float tNorm = saturate((sampleAt(posIdx) - lower) * valueScale);
+                float rawVal = sampleAt(posIdx);
+                if (preset == 3 && rawVal < -920.0) continue;
+                float tNorm = saturate((rawVal - lower) * valueScale);
                 mat = cinematicTF(tNorm, preset);
                 if (mat.density > 0.0 && rand01(rng) < mat.density) {
                     scattered = true;
@@ -860,6 +891,83 @@ void CSCinematic(uint3 id : SV_DispatchThreadID)
     float3 mapped = acesToneMap(hdr);
     float3 srgb = pow(max(mapped, 0.0), 1.0 / 2.2);
     output[id.xy] = float4(srgb, 1.0);
+}
+)";
+
+
+// Gentle 3x3 edge-preserving bilateral denoise pass on the accumulated Cinematic buffer.
+// Runs after CSCinematic when spp >= 16 to remove residual Monte Carlo grain while keeping
+// fine vessel, rib, and cortical sulci edges razor-sharp.
+constexpr const char* kCinematicDenoiseShaderSource = R"(
+cbuffer TraceParams : register(b0)
+{
+    float4 dims;
+    float4 origin;
+    float4 rightStep;
+    float4 upStep;
+    float4 forwardStep;
+    float4 windowParams;
+    float4 lightParams;
+    float4 outputParams;
+    float4 extraParams;
+    float4 clipMin;
+    float4 clipMax;
+};
+
+RWTexture2D<float4> output : register(u0);
+RWStructuredBuffer<float4> accum : register(u1);
+
+float3 acesToneMap(float3 x)
+{
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+}
+
+float3 evalTone(float4 acc)
+{
+    float3 hdr = (acc.rgb / max(acc.a, 1.0)) * 1.25;
+    float3 mapped = acesToneMap(hdr);
+    return pow(max(mapped, 0.0), 1.0 / 2.2);
+}
+
+[numthreads(8, 8, 1)]
+void CSCinematicDenoise(uint3 id : SV_DispatchThreadID)
+{
+    int outW = (int)outputParams.x;
+    int outH = (int)outputParams.y;
+    if ((int)id.x >= outW || (int)id.y >= outH) return;
+
+    float4 centerAcc = accum[id.y * (uint)outW + id.x];
+    float3 center = evalTone(centerAcc);
+    float spp = max(centerAcc.a, 1.0);
+
+    // Smoothly tighten range sigma as spp grows so high-spp frames stay razor-sharp.
+    float sigmaR = lerp(0.13, 0.048, saturate((spp - 16.0) / 240.0));
+    float invTwoSigmaR2 = 0.5 / max(sigmaR * sigmaR, 1e-5);
+
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float wSum = 0.0;
+    [unroll]
+    for (int dy = -1; dy <= 1; ++dy) {
+        int ny = clamp((int)id.y + dy, 0, outH - 1);
+        [unroll]
+        for (int dx = -1; dx <= 1; ++dx) {
+            int nx = clamp((int)id.x + dx, 0, outW - 1);
+            float3 nb = evalTone(accum[(uint)ny * (uint)outW + (uint)nx]);
+            float3 diff = nb - center;
+            float dist2 = dot(diff, diff);
+            float wSpatial = (dx == 0 && dy == 0) ? 1.0 : ((dx == 0 || dy == 0) ? 0.60 : 0.36);
+            float w = wSpatial * exp(-dist2 * invTwoSigmaR2);
+            sum += nb * w;
+            wSum += w;
+        }
+    }
+
+    output[id.xy] = float4(sum / max(wSum, 1e-5), 1.0);
 }
 )";
 

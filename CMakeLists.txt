@@ -161,6 +161,10 @@ if(BUILD_TESTING)
   target_link_libraries(vr_render_test PRIVATE pet_core)
   add_test(NAME vr_render_test COMMAND vr_render_test)
 
+  add_executable(mr_skull_strip_test core/tests/mr_skull_strip_test.cpp)
+  target_link_libraries(mr_skull_strip_test PRIVATE pet_core)
+  add_test(NAME mr_skull_strip_test COMMAND mr_skull_strip_test)
+
   add_executable(annotations_test core/tests/annotations_test.cpp)
   target_link_libraries(annotations_test PRIVATE pet_core)
   add_test(NAME annotations_test COMMAND annotations_test)

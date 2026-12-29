@@ -30,7 +30,7 @@ inline VrWindowDefault vrPresetDefaultWindow(int preset) {
     case 0: return {1500.0, 350.0};   // Bone: crisp cortical bone, zero table/headrest
     case 1: return {900.0, 280.0};    // Angio (CTA): scarlet vessels + ivory bone/calcifications
     case 2: return {500.0, 80.0};     // Soft tissue
-    case 3: return {1500.0, -500.0};  // Lungs / airways
+    case 3: return {1200.0, -320.0};  // Lungs / airways (lower = -920 HU, strictly above air -1000 HU)
     case 5: return {900.0, 450.0};    // Brain (T1 MRI normalized W/L)
     default: return {600.0, -100.0};  // Skin / surface
   }
@@ -43,8 +43,8 @@ inline float vrPresetCutoffT(int preset) {
     case 0: return 0.44f;  // Bone
     case 1: return 0.39f;  // Angio
     case 2: return 0.30f;  // Soft tissue
-    case 3: return 0.10f;  // Lungs
-    case 5: return 0.28f;  // Brain (T1 MRI)
+    case 3: return 0.04f;  // Lungs
+    case 5: return 0.22f;  // Brain (T1 MRI)
     default: return 0.22f; // Skin
   }
 }
@@ -122,21 +122,22 @@ inline VrRgba evalVrTransferFunction(float t, int preset, float opacityScale = 0
       rgb = mix3(0.91f, 0.62f, 0.50f, 0.98f, 0.94f, 0.86f, u);
     }
   } else if (preset == 3) {
-    // Лёгкие (Lungs / airways)
-    if (t < 0.10f) {
+    // Лёгкие (Lungs / thorax: invisible air < -920 HU, airy ice-blue parenchyma,
+    // warm peach/coral-gold pulmonary vessels & bronchi, terracotta/warm bone chest wall)
+    if (t < 0.04f) {
       return {};
     } else if (t < 0.32f) {
-      const float u = (t - 0.10f) / 0.22f;
-      a = 0.26f * u * u;
-      rgb = mix3(0.14f, 0.48f, 0.68f, 0.35f, 0.80f, 0.88f, u);
-    } else if (t < 0.62f) {
-      const float u = (t - 0.32f) / 0.30f;
-      a = 0.26f + 0.36f * u;
-      rgb = mix3(0.72f, 0.54f, 0.28f, 0.95f, 0.78f, 0.45f, u);
+      const float u = (t - 0.04f) / 0.28f;
+      a = 0.07f * u * u;
+      rgb = mix3(0.28f, 0.56f, 0.88f, 0.48f, 0.66f, 0.94f, u);
+    } else if (t < 0.68f) {
+      const float u = (t - 0.32f) / 0.36f;
+      a = 0.07f + 0.42f * u;
+      rgb = mix3(0.88f, 0.52f, 0.34f, 0.98f, 0.78f, 0.52f, u);
     } else {
-      const float u = (t - 0.62f) / 0.38f;
-      a = 0.62f + 0.30f * u;
-      rgb = mix3(0.94f, 0.88f, 0.80f, 1.00f, 0.98f, 0.94f, u);
+      const float u = (t - 0.68f) / 0.32f;
+      a = 0.49f + 0.36f * u;
+      rgb = mix3(0.84f, 0.36f, 0.26f, 0.96f, 0.90f, 0.80f, u);
     }
   } else if (preset == 4) {
     // Кожа (Skin / surface)
@@ -152,21 +153,22 @@ inline VrRgba evalVrTransferFunction(float t, int preset, float opacityScale = 0
       rgb = mix3(0.94f, 0.78f, 0.66f, 0.99f, 0.92f, 0.84f, u);
     }
   } else {
-    // Мозг (Brain — 3D T1 MRI: transparent air/CSF, cortical gray matter -> white matter)
-    if (t < 0.28f) {
+    // Мозг (Brain — 3D T1 MRI after skull-strip: transparent CSF/sulci,
+    // warm pinkish-beige cortical gray matter -> pale cream white matter)
+    if (t < 0.22f) {
       return {};
-    } else if (t < 0.54f) {
-      const float u = (t - 0.28f) / 0.26f;
-      a = 0.76f * u * u;
-      rgb = mix3(0.76f, 0.54f, 0.48f, 0.88f, 0.72f, 0.64f, u);
-    } else if (t < 0.84f) {
-      const float u = (t - 0.54f) / 0.30f;
-      a = 0.76f + 0.16f * u;
-      rgb = mix3(0.88f, 0.72f, 0.64f, 0.96f, 0.90f, 0.84f, u);
+    } else if (t < 0.50f) {
+      const float u = (t - 0.22f) / 0.28f;
+      a = 0.78f * u * u;
+      rgb = mix3(0.80f, 0.58f, 0.52f, 0.90f, 0.74f, 0.67f, u);
+    } else if (t < 0.85f) {
+      const float u = (t - 0.50f) / 0.35f;
+      a = 0.78f + 0.18f * u;
+      rgb = mix3(0.90f, 0.74f, 0.67f, 0.97f, 0.92f, 0.87f, u);
     } else {
-      const float u = (t - 0.84f) / 0.16f;
-      a = 0.92f - 0.40f * u;
-      rgb = mix3(0.96f, 0.90f, 0.84f, 0.96f, 0.86f, 0.68f, u);
+      const float u = (t - 0.85f) / 0.15f;
+      a = 0.96f + 0.04f * u;
+      rgb = mix3(0.97f, 0.92f, 0.87f, 0.99f, 0.96f, 0.92f, u);
     }
   }
 
@@ -322,9 +324,22 @@ struct VrCutMask {
   int volW = 0, volH = 0, volD = 0;
   int maskW = 0, maskH = 0, maskD = 0;
   std::vector<std::uint8_t> data;
+  std::vector<std::uint8_t> baseMask;  // optional anatomical mask (e.g. MR skull-strip)
+  bool baseMaskActive = false;
   std::vector<VrCutOp> ops;
+  std::uint64_t revision = 0;
 
-  bool active() const { return !ops.empty() && !data.empty(); }
+  bool active() const {
+    return !data.empty() && (!ops.empty() || (baseMaskActive && baseMask.size() == data.size()));
+  }
+
+  bool hasBaseMask() const {
+    const std::size_t total =
+        static_cast<std::size_t>(std::max(maskW, 0)) *
+        static_cast<std::size_t>(std::max(maskH, 0)) *
+        static_cast<std::size_t>(std::max(maskD, 0));
+    return total > 0 && baseMask.size() == total;
+  }
 
   void resetForVolume(int w, int h, int d) {
     volW = w;
@@ -334,7 +349,10 @@ struct VrCutMask {
     maskH = (h > 256) ? (h + 1) / 2 : std::max(h, 0);
     maskD = (d > 384) ? (d + 1) / 2 : std::max(d, 0);
     ops.clear();
+    baseMask.clear();
+    baseMaskActive = false;
     data.clear();
+    ++revision;
   }
 
   void ensureAllocated() {
@@ -419,28 +437,63 @@ struct VrCutMask {
     }
   }
 
+  void rebuild() {
+    const std::size_t total =
+        static_cast<std::size_t>(std::max(maskW, 0)) *
+        static_cast<std::size_t>(std::max(maskH, 0)) *
+        static_cast<std::size_t>(std::max(maskD, 0));
+    const bool useBase = baseMaskActive && total > 0 && baseMask.size() == total;
+    if (!useBase && ops.empty()) {
+      data.clear();
+      ++revision;
+      return;
+    }
+    if (useBase) {
+      data = baseMask;
+    } else {
+      data.assign(total, 255);
+    }
+    for (const auto& op : ops) applyOpToData(op);
+    ++revision;
+  }
+
+  void setBaseMask(std::vector<std::uint8_t> mask, bool activate = true) {
+    const std::size_t total =
+        static_cast<std::size_t>(std::max(maskW, 0)) *
+        static_cast<std::size_t>(std::max(maskH, 0)) *
+        static_cast<std::size_t>(std::max(maskD, 0));
+    if (total == 0 || mask.size() != total) return;
+    baseMask = std::move(mask);
+    baseMaskActive = activate;
+    rebuild();
+  }
+
+  bool setBaseMaskActive(bool activate) {
+    if (!hasBaseMask() && activate) return false;
+    if (baseMaskActive == activate) return false;
+    baseMaskActive = activate;
+    rebuild();
+    return true;
+  }
+
   void pushCut(VrCutOp op) {
     if (!op.proj.valid || op.polygon.size() < 3) return;
     applyOpToData(op);
     ops.push_back(std::move(op));
+    ++revision;
   }
 
   bool undo() {
     if (ops.empty()) return false;
     ops.pop_back();
-    if (ops.empty()) {
-      data.clear();
-      return true;
-    }
-    data.assign(static_cast<std::size_t>(maskW) * maskH * maskD, 255);
-    for (const auto& op : ops) applyOpToData(op);
+    rebuild();
     return true;
   }
 
   bool clearAll() {
-    if (ops.empty() && data.empty()) return false;
+    if (ops.empty()) return false;
     ops.clear();
-    data.clear();
+    rebuild();
     return true;
   }
 };
