@@ -1,66 +1,86 @@
-# Как писать модули для Aegleum
+# Writing modules for Aegleum
 
-Модуль — это внешняя программа анализа (обычно на Python), которую Aegleum
-запускает отдельным процессом, передаёт ей выбранные серии и параметры, а
-результаты (карты, маски, таблицы, отчёты) показывает в своём окне.
+**English** · [Русский](MODULES.ru.md)
 
-См. также: [установка модулей](modules-install.md) и
-[формат пакета модуля](module-package.md). Описание ниже соответствует
+A module is an external analysis program (usually written in Python) that
+Aegleum starts as a separate process. Aegleum passes it the selected series
+and parameters, and shows its results (maps, masks, tables, reports) in its
+own window.
+
+See also: [installing modules](modules-install.md) and the
+[module package format](module-package.md). This description matches
 Aegleum 1.2.8.
 
-## Содержание
+## Contents
 
-1. [Как работают модули](#1-как-работают-модули)
-2. [Структура папки модуля](#2-структура-папки-модуля)
-3. [Манифест module.txt](#3-манифест-moduletxt)
-4. [Протокол обмена](#4-протокол-обмена)
-5. [Минимальный рабочий пример](#5-минимальный-рабочий-пример)
-6. [Отладка и советы](#6-отладка-и-советы)
+1. [How modules work](#1-how-modules-work)
+2. [Module folder layout](#2-module-folder-layout)
+3. [The module.txt manifest](#3-the-moduletxt-manifest)
+4. [Communication protocol](#4-communication-protocol)
+5. [Minimal working example](#5-minimal-working-example)
+6. [Debugging and tips](#6-debugging-and-tips)
 
-## 1. Как работают модули
+## 1. How modules work
 
-- Модуль — обычный CLI-процесс. Aegleum запускает команду из манифеста
-  (`command` + `args`) в папке модуля и добавляет `--request <JSON>`.
-- Запрос передаётся **строкой JSON прямо в аргументе** `--request`, а не путём
-  к файлу. Адаптеры встроенных модулей дополнительно принимают путь к
-  JSON-файлу — это удобно при ручной отладке.
-- Модуль отвечает построчным JSON в `stdout` (JSONL / NDJSON, UTF-8): одна
-  строка — одно событие (`progress`, `result`, `done`, `error`, …). Строки,
-  которые не начинаются с `{`, считаются журналом (`log`).
-- Установка: панель «Модули» (клавиша `I`) → **«Установить модуль…»** →
-  выбрать папку модуля (или репозитория с `module.txt`) либо ZIP-архив
-  (подойдёт и ZIP, скачанный с GitHub: одиночная папка-обёртка вида
-  `my-module-main/` снимается автоматически). Отдельной установки по URL нет.
-- Модуль ставится в `modules/<id>/` (папку модулей можно сменить кнопкой
-  выбора папки в панели «Модули»).
-- Для Python-модуля установщик ищет готовое окружение (`.venv`, `venv`, …)
-  рядом с кодом, а если его нет — создаёт `.venv` системным Python 3 и ставит
-  зависимости из `requirements.txt` (также учитываются `pyproject.toml` /
-  `setup.py`). Если в манифесте `command = python`, при запуске он
-  подменяется на Python из `.venv` модуля. Ошибки `pip` не отменяют
-  установку, но показываются в статусе.
+- A module is an ordinary CLI process. Aegleum runs the command from the
+  manifest (`command` + `args`) in the module's working directory
+  (`workdir`) and appends `--request <JSON>`. If the manifest defines
+  `source`, it also appends `--source <value>`.
+- The request is passed as a **JSON string directly in the `--request`
+  argument**, not as a path to a file. For manual debugging it is convenient
+  if the adapter also accepts a path to a JSON file (the example below does).
+- The module replies with line-delimited JSON on `stdout` (JSONL / NDJSON,
+  UTF-8): one line is one event (`progress`, `result`, `done`, `error`, …).
+  Lines that do not start with `{` are treated as log output (`log`). The
+  module's `stderr` is routed to the same pipe as `stdout`, so `stderr`
+  messages end up in the log as well.
+- The child Python process gets `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8`
+  (plus `PYTHONUNBUFFERED=1` on Linux), so UTF-8 output works on Windows too.
+- Installation: **Modules** panel (key `I`) → **“Install module…”** →
+  source **GitHub**, **Folder** or **ZIP**. The folder or ZIP must contain
+  `module.txt`; a single wrapper folder such as `my-module-main/` (as in
+  GitHub ZIPs) is stripped automatically. See the
+  [installation guide](modules-install.md) for details.
+- Each module gets a folder `<modules folder>/<id>/`. By default the modules
+  folder is `modules` next to the program; it can be changed with the folder
+  button in the header of the Modules panel.
+- For a Python module the installer looks for an existing environment
+  (`.venv`, `venv`, `env`) next to the code. If there is none, it creates
+  `.venv` with the system Python 3 and installs dependencies from
+  `requirements.txt`, `pyproject.toml` / `setup.py` and the manifest's
+  `requires` line. During installation, `command` in the installed
+  `module.txt` is replaced with the path to the module's Python; if it is
+  still `python` / `python3` / `py`, it is replaced with the module's `.venv`
+  Python at launch. `pip` errors do not cancel the installation, but they are
+  reported in the installation message. If `.venv` is missing at launch,
+  Aegleum tries to create it automatically.
 
-## 2. Структура папки модуля
+## 2. Module folder layout
 
 ```
 my-module/
-  module.txt          # обязателен: манифест
-  host_adapter.py     # точка входа (или любой скрипт/бинарник, указанный в args)
-  requirements.txt    # необязательно: зависимости Python
-  README.txt          # необязательно
-  .venv/              # необязательно: готовое окружение
+  module.txt          # required: the manifest (may be in a module/, aegleum-module/ or packaging/ subfolder)
+  host_adapter.py     # entry point (or any script/binary named in args)
+  requirements.txt    # optional: Python dependencies
+  pyproject.toml      # optional: instead of requirements.txt
+  README.txt          # optional
+  .venv/              # optional: an existing environment
 ```
 
-## 3. Манифест module.txt
+## 3. The module.txt manifest
 
-Текстовый формат `ключ = значение`, UTF-8. Блок начинается с `[module]`
-(или `[tool]`). Строки, начинающиеся с `#` или `//`, — комментарии.
-Неизвестные ключи игнорируются.
+A text format of `key = value` lines, UTF-8. A block starts with `[module]`
+(or `[tool]`). Lines starting with `#` or `//` are comments (a comment must
+be on its own line). Keys are case-insensitive. Unknown keys are ignored. A
+line without `=` or a key outside a block is a parse error, and the module
+is not installed. If the file contains several blocks, the first one is used.
+
+`id` and `command` are required.
 
 ```
 [module]
 id = threshold-overlay
-name = Пороговая маска
+name = Threshold mask
 version = 1.0.0
 command = python
 args = host_adapter.py --host-mode
@@ -68,81 +88,99 @@ inputs = ct:dicom|nifti
 outputs = overlay, mask, table, report
 requires = numpy, pydicom
 autorun = false
-param = threshold|Порог|number|300|-1000|3000|10
+param = threshold|Threshold|number|300|-1000|3000|10
 ```
 
-| Ключ | Значение |
+| Key | Meaning |
 |---|---|
-| `id` | Идентификатор латиницей, уникальный; имя папки `modules/<id>/`. |
-| `name` | Название в панели. Если пусто, используется `id`. |
-| `version` | Версия модуля (необязательно). |
-| `command` | Исполняемый файл: `python`, `python3`, `py` или путь к бинарнику. |
-| `args` | Аргументы через пробел; аргумент с пробелами — в кавычках. Обычно `host_adapter.py --host-mode`. Ключа `entry` нет. |
-| `workdir` | Рабочая папка процесса. Установщик записывает сюда папку установленного модуля. |
-| `requires` (или `deps`) | Справка о зависимостях для панели. Реальная установка идёт по `requirements.txt`. |
-| `source` | Необязательная ссылка на исходный репозиторий; если задана, передаётся модулю как `--source <путь>`. |
-| `python` | Необязательное требование к версии Python для `.venv`, например `python = >=3.10,<3.13`. |
-| `inputs` | Входные роли (см. ниже). Можно указывать несколько строк `inputs`. |
-| `outputs` | Виды результатов через запятую (справочно для панели). |
-| `autorun` | По умолчанию `true`: смена параметра перезапускает модуль. `false` / `0` / `no` / `off` — запуск только кнопкой «Запустить». |
-| `param` | Параметр панели (см. ниже). Строк `param` может быть много. |
-| `paradigm_options` | Только для модулей с таблицей «серия → парадигма» (фМРТ): `value:label,value:label,…`. |
-| `paradigm_catalog` | Имя JSON-каталога парадигм рядом с модулем (фМРТ). |
+| `id` | Required. Identifier, unique among modules; the name of the `<modules folder>/<id>/` folder. Must not be empty, start with `.`, or contain `..`, `/`, `\` or `:`. |
+| `name` | Name shown in the panel. If empty, `id` is used. |
+| `version` | Module version (optional). |
+| `command` | Required. Executable: `python`, `python3`, `py`, or a path to an interpreter/binary. |
+| `args` | Space-separated arguments; an argument containing spaces goes in quotes (`"` or `'`). Usually `host_adapter.py --host-mode`. The first argument is the adapter script, which must be in the module folder (it may be a relative path such as `pkg/host_adapter.py`); if it starts with `-` (for example `-m my_package`), no separate adapter file is needed. There is no `entry` key. |
+| `workdir` | Working directory of the process. The installer writes the module's code folder here. If empty, `<modules folder>/<id>/` is used. |
+| `requires` (or `deps`) | Comma-separated Python dependencies. Used during installation: missing packages are installed with `pip` if they are still missing after `requirements.txt` / `pyproject.toml`. |
+| `gpu_requires` | If it contains `cupy` (or `cupy` is listed in `requires`), the installer installs `cupy-cuda12x` / `cupy-cuda11x` when an NVIDIA GPU is present. The installer does not read a `requirements_gpu.txt` file. |
+| `source` | Optional. If set, it is passed to the module as `--source <value>`. The installer writes `.` here (the code is in `workdir`) or `origin.txt`. |
+| `python` | Optional Python version requirement for `.venv`, for example `python = >=3.10,<3.13`. If absent, `requires-python` from `pyproject.toml` is used. |
+| `inputs` (or `input`) | Input roles (see below). Several `inputs` lines are allowed. |
+| `outputs` (or `output`) | Comma-separated result kinds (informational; does not affect display). |
+| `autorun` | `true` by default: if the module has already been run and is not currently running, changing a parameter reruns it after 350 ms. `false` / `0` / `no` / `off` means it is rerun only with the **Run** button. |
+| `param` | A panel parameter (see below). Any number of `param` lines is allowed. |
+| `paradigm_options` | Only for modules with a “series → paradigm” table (fMRI): `value:label,value:label,…`. |
+| `paradigm_catalog` | Name of a JSON paradigm catalog next to the module (fMRI). |
 
-Ключа `description` нет: такой ключ просто игнорируется.
+There is no `description` key: such a key is simply ignored.
 
 ### inputs
 
-Список через запятую: `роль[:форматы][флаги]`.
+A comma-separated list of `role[:formats][flags]`.
 
-- Форматы: `dicom`, `nifti`, можно оба через `|`: `t1:dicom|nifti`.
-- `?` после роли или форматов — необязательный вход: `t1:dicom|nifti?`.
-- `+` — можно выбрать несколько серий: `bold:dicom|nifti+`.
-- Роль — произвольное имя (`pet`, `t1`, `ct`, `pdff`, `bold`, …); она
-  возвращается в запросе в поле `series[].role`.
+- Formats: `dicom`, `nifti`, or both separated by `|`: `t1:dicom|nifti`.
+  Formats are parsed, but the panel does not currently filter series by them.
+- `?` after the role or formats marks an optional input: `t1:dicom|nifti?`.
+- `+` allows selecting several series: `bold:dicom|nifti+`.
+- `*` means several series and an optional input at the same time.
+- Instead of formats, `optional` / `opt` / `?` or `required` / `req` may
+  follow the `:`.
+- The role is lower-cased and returned in the request in `series[].role`.
+  Automatic series assignment recognizes the roles `pet`, `ct`, `t1`, `t2`,
+  `dynamic4d` (and `pdff`); for any other role the user picks a series from
+  the whole list.
 
-Примеры: `inputs = pet:dicom|nifti, t1:dicom|nifti?`,
+Examples: `inputs = pet:dicom|nifti, t1:dicom|nifti?`,
 `inputs = t1:dicom|nifti, bold:dicom|nifti+`.
+
+A run does not start while a required role has no series selected
+(“a series is required for role …”).
 
 ### param
 
-Поля разделяются `|`:
+Fields are separated by `|`:
 
-| Тип | Формат | В `params` запроса |
+| Type | Format | In the request `params` |
 |---|---|---|
-| число | `id\|Подпись\|number\|значение\|мин\|макс\|шаг` | число |
-| логический | `id\|Подпись\|bool\|1` | `1` или `0` |
-| выбор | `id\|Подпись\|choice\|значение_по_умолчанию\|a,b:Подпись B,c` | строка выбранного значения |
+| number | `id\|Label\|number\|value\|min\|max\|step` | number |
+| boolean | `id\|Label\|bool\|1` | `1` or `0` |
+| choice | `id\|Label\|choice\|default_value\|a,b:Label B,c` | string of the selected value |
 
-- `number` можно писать и как `float` или `int`; `bool` — как `check` /
-  `checkbox`; `choice` — как `list`. Отдельного строкового типа нет.
-- В `choice` вариант можно записать как `value:label`: в интерфейсе видна
-  подпись `label`, а в запрос уходит `value`.
-- Логическое значение по умолчанию истинно только для `1` или `true`.
+- At least three fields are required: `id`, label, type. An empty label is
+  replaced with `id`.
+- `number` may also be written as `float` or `int`; `bool` as `check` /
+  `checkbox`; `choice` as `list`. There is no separate string type. An
+  unknown type is a manifest parse error.
+- For `number`, the value, min, max and step are optional (defaults 0, 0, 1
+  and 0.1). If max is omitted, it is at least the value.
+- In `choice`, an option may be written as `value:label`: the UI shows
+  `label`, and `value` is sent in the request. If the default is not in the
+  list, the first option is used.
+- A boolean default is true only for `1` or `true`.
+- Clicking a parameter changes it by one step / toggles it / selects the
+  next option; the wheel and right-click move in both directions.
 
 ### outputs
 
-Известные виды: `overlay` (карта), `mask`, `scalar`, `table`, `report`,
-`curve`, а также специализированные нативные панели `dynpet_view`,
-`mrs_view`, `fmri_view`. Что именно будет показано, определяют события
-`result`, которые прислал модуль.
+Known kinds: `overlay` (map), `mask`, `scalar`, `table`, `report`, `curve`,
+and the specialized native panels `dynpet_view`, `mrs_view`, `fmri_view`.
+What is actually shown is determined by the `result` events sent by the
+module.
 
-## 4. Протокол обмена
+## 4. Communication protocol
 
-### Запрос
+### Request
 
-Aegleum вызывает:
+Aegleum calls:
 
 ```
-<command> <args> --request <JSON> [--source <путь>]
+<command> <args> --request <JSON> [--source <value>]
 ```
 
-Пример запроса (переносы добавлены для чтения):
+Example request (line breaks added for readability):
 
 ```json
 {
   "type": "request",
-  "lang": "ru",
+  "lang": "en",
   "study": "/data/study/ct",
   "root": "/data/study",
   "fusion": "",
@@ -165,98 +203,119 @@ Aegleum вызывает:
 }
 ```
 
-| Поле | Смысл |
+| Field | Meaning |
 |---|---|
-| `lang` | Язык интерфейса вьюера: `"en"` или `"ru"`. Модуль может показывать свои сообщения на этом языке. |
-| `study` | Папка открытой серии (поле совместимости). |
-| `root` | Папка, которую открыл пользователь (корень списка серий). |
-| `fusion` | Папка серии «поверх», может быть пустой. |
-| `series_uid` | SeriesInstanceUID активной серии. |
-| `output` | Папка для результатов: `tool-results` рядом с программой. Создавайте в ней свою подпапку. |
-| `centre_mm`, `radius_mm`, `threshold` | 3D-курсор / центр VOI и порог, если заданы. |
-| `params` | Значения параметров из манифеста по их `id`. |
-| `params.series_assignments` | Только для модулей с `paradigm_options`: **строка** с JSON-списком `[{"uid": …, "path": …, "paradigm": …}]`. |
-| `series` | Выбранные входы: элементы с полями `role`, `folder`, `uid`, `modality`, `description`. Для роли с `+` может быть несколько элементов одной роли. |
-| `study_series` | Все серии текущего исследования (может отсутствовать). |
+| `lang` | UI language of the viewer: `"en"` or `"ru"`. The module may show its messages in this language. |
+| `study` | Folder of the open series (compatibility field). |
+| `root` | Folder opened by the user (root of the series list). |
+| `fusion` | Folder of the overlay (“top”) series; may be empty. |
+| `series_uid` | SeriesInstanceUID of the active series. |
+| `output` | Results folder: `tool-results` next to the program (not next to the modules folder). Create your own subfolder inside it. |
+| `centre_mm`, `radius_mm`, `threshold` | 3D cursor / center of the threshold VOI and its threshold, if a VOI is defined (otherwise 0). |
+| `params` | Values of the manifest parameters, keyed by their `id`. |
+| `params.series_assignments` | Only for modules with `paradigm_options`: a **string** containing a JSON list of `{"uid": …, "path": …, "description": …, "paradigm": …}`. |
+| `series` | Selected inputs: items with `role`, `folder`, `uid`, `modality`, `description`. A role with `+` may produce several items with the same role. `folder` is always a directory: for a DICOM series, the folder with the slices; for a NIfTI series, the folder that contains the `.nii` / `.nii.gz` file. For compatibility, an empty `pet` / `dynamic4d` role receives `study`, and an empty `t1` / `t2` / `ct` / `pdff` role receives `fusion`. |
+| `study_series` | Series of the current study from the series list (may be absent). |
 
-Полей `inputs` и `output_dir` Aegleum не пишет; адаптер фМРТ дополнительно
-понимает `inputs` и `output_dir` только для совместимости со старыми
-запросами. Ориентируйтесь на `series` и `output`.
+Aegleum does not write `inputs` or `output_dir` fields. Rely on `series` and `output`.
 
-Пути на Windows в JSON экранированы (`C:\\data\\ct`).
+Windows paths are escaped in JSON (`C:\\data\\ct`).
 
-### События в stdout
+### Events on stdout
 
-По одному JSON-объекту на строку. Сбрасывайте буфер (`flush=True`).
+One JSON object per line. The object must be **flat**: only strings,
+numbers, `true`/`false`/`null`, no nested objects or arrays. A line that
+starts with `{` but cannot be parsed is silently dropped. Flush the output
+(`flush=True`).
 
 ```json
 {"type":"hello","tool":"threshold-overlay","version":"1.0.0"}
-{"type":"progress","value":0.25,"message":"Чтение серии"}
-{"type":"log","message":"порог 300"}
-{"type":"result","kind":"overlay","path":"/opt/aegleum/tool-results/threshold-overlay/mask.nii","label":"Порог 300","palette":"hot","vmin":0,"vmax":1}
-{"type":"result","kind":"mask","path":".../mask.nii","label":"Маска"}
-{"type":"result","kind":"scalar","label":"Объём","value":12.4,"unit":"мл"}
-{"type":"result","kind":"table","path":".../table.csv","label":"Сводка"}
-{"type":"result","kind":"curve","path":".../curve.csv","label":"Кривая"}
-{"type":"result","kind":"report","path":".../report.html","label":"Отчёт"}
+{"type":"progress","value":0.25,"message":"Reading series"}
+{"type":"log","message":"threshold 300"}
+{"type":"result","kind":"overlay","path":"/opt/aegleum/tool-results/threshold-overlay/mask.nii","label":"Threshold 300","palette":"hot","vmin":0,"vmax":1}
+{"type":"result","kind":"mask","path":".../mask.nii","label":"Mask"}
+{"type":"result","kind":"scalar","label":"Volume","value":12.4,"unit":"ml"}
+{"type":"result","kind":"table","path":".../table.csv","label":"Summary"}
+{"type":"result","kind":"curve","path":".../curve.csv","label":"Curve"}
+{"type":"result","kind":"report","path":".../report.html","label":"Report"}
 {"type":"done","code":0}
 ```
 
-| Событие | Поля | Что делает Aegleum |
+| Event | Fields | What Aegleum does |
 |---|---|---|
-| `hello` | `tool`, `version` | Показывает «запущен». |
-| `progress` | `value` от 0 до 1, `message` | Полоса прогресса и строка статуса. |
-| `log` | `message` | Пишет в журнал результатов. |
-| `result` | `kind`, `path`, `label`, … | См. ниже. |
-| `done` | `code` | `code` ≠ 0 помечает запуск как неудачный. |
-| `error` | `message`, `code` | Запуск считается неудачным, `message` показывается как причина. |
+| `hello` | `tool`, `version` | Shows “started”. |
+| `progress` | `value` from 0 to 1, `message` | Progress bar and status line. |
+| `log` | `message` | Adds to the results log. |
+| `result` | `kind`, `path`, `label`, … | See below. |
+| `done` | `code` | A non-zero `code` marks the run as failed. |
+| `error` | `message`, `code` | The run is treated as failed; `message` is shown as the reason. |
 
-Виды `result`:
+Result kinds:
 
-- `overlay` (или `map`) — NIfTI-карта `.nii` / `.nii.gz`. Необязательные
-  `palette` (`hot`, `turbo`, `viridis`, `plasma`, `coolwarm`), `vmin`, `vmax`.
-- `mask` — NIfTI-маска.
-- `scalar` — число: `label`, `value`, `unit`.
-- `table` — CSV-файл; первые строки показываются в журнале.
-- `curve` — CSV из двух колонок `x,y` (строки с `#` пропускаются).
-- `report` — HTML-отчёт. Обычно открывается во внешнем браузере; если модуль
-  прислал `mrs_view`, `dynpet_view` или `fmri_view`, отчёт остаётся во вкладке.
-- `dynpet_view`, `mrs_view`, `fmri_view` — JSON для специализированных
-  нативных панелей соответствующих модулей. Для нового модуля обычно
-  достаточно `overlay`, `mask`, `table`, `curve` и `report`.
+- `overlay` (or `map`) — a NIfTI map `.nii` / `.nii.gz`, shown as an overlay
+  layer. Optional `palette` (`hot` by default, `turbo`, `viridis`, `plasma`,
+  `coolwarm`), `vmin` (lower threshold of the layer), `vmax` (upper cutoff).
+- `mask` — a NIfTI mask. In the results tab a mask can be edited with the
+  brush and eraser and post-processed.
+- `scalar` — a number: `label`, `value`, `unit`.
+- `table` — a CSV file (the `,` or `;` delimiter is detected from the first
+  line); the table is shown in the results tab, and its first rows in the log.
+- `curve` — a CSV with two columns `x,y` (or `x;y`; lines starting with `#`
+  are skipped), drawn as a plot in the panel.
+- `report` — a report, usually HTML (PDF is accepted too). It is normally
+  opened in an external application; if the module also sent `mrs_view`,
+  `dynpet_view` or `fmri_view`, the report stays in the results tab.
+- `dynpet_view`, `mrs_view`, `fmri_view` — JSON for the specialized native
+  panels (dynamic PET kinetics, MR spectroscopy, fMRI). For a new module,
+  `overlay`, `mask`, `table`, `curve` and `report` are usually enough.
 
-Путь `path` может быть абсолютным или относительным к `workdir` модуля.
+`path` may be absolute or relative: a relative path is first looked up
+against the module's `workdir`, then against the program folder.
 
-Итог запуска определяется кодом выхода процесса, а также событиями `error`
-и `done` с ненулевым `code`. Завершайте работу с кодом `0` при успехе и
-ненулевым при ошибке, а причину сообщайте событием `error`.
+Results are shown in the results tab only after a successful run. The
+outcome is determined by the process exit code and by `error` events and
+`done` events with a non-zero `code`. Exit with code `0` on success and a
+non-zero code on failure, and report the reason with an `error` event. On
+failure Aegleum shows “job failed (code N)” together with the `error`
+message or the last log line (for example, the exception line of a
+traceback).
 
-### Координаты и подложка
+Cancellation: the **Cancel** button forcibly terminates the module process
+(`TerminateProcess` on Windows, `SIGKILL` to the whole process group on
+Linux).
 
-- DICOM хранит координаты пациента в системе LPS.
-- NIfTI хранит аффинное преобразование в системе RAS. Aegleum читает
-  `sform` (или `qform`) и сам переводит его в LPS, поэтому карту нужно
-  сохранять со стандартным аффином NIfTI, без ручной смены знаков.
-- Проще всего строить карту на сетке входной серии: тот же размер, то же
-  положение и ориентация. Тогда наложение совпадает с анатомией без
-  дополнительной регистрации. Если результат посчитан в другом
-  пространстве, перенесите его на сетку подложки до отправки.
-- Подложка выбирается по сериям, переданным модулю. Для специализированных
-  панелей исходная анатомия указывается в их JSON (например,
-  `anatomy_series_uid` в `fmri_view.json`); при сохранении результата
-  Aegleum кладёт её копию в бандл как `files/base_anatomy.nii.gz`.
+A finished result can be saved from the results tab into a self-contained
+folder `<id>-<YYYYMMDD-HHMMSS>/` with a `pet-viewer-result.json` file and
+copies of the artifacts in `files/`, and later reopened with the “Open saved
+module result…” button in the header of the Modules panel.
 
-## 5. Минимальный рабочий пример
+### Coordinates and background
 
-Модуль читает КТ-серию (DICOM-папку или NIfTI), строит маску вокселей не
-ниже порога и возвращает маску как оверлей, CSV-таблицу и HTML-отчёт.
+- DICOM stores patient coordinates in the LPS system.
+- NIfTI stores the affine transform in the RAS system. Aegleum reads `sform`
+  (or `qform`) and converts it to LPS itself, so save the map with a
+  standard NIfTI affine, without flipping signs manually.
+- The simplest approach is to compute the map on the grid of the input
+  series: same size, position and orientation. The overlay then matches the
+  anatomy without extra registration. If the result was computed in another
+  space, resample it onto the background grid before sending it.
+- The background is chosen from the series passed to the module. For the
+  specialized panels, the source anatomy is named in their JSON (for
+  example, `anatomy_series_uid`); when a result is saved, Aegleum stores a
+  copy of it in the result folder as `files/base_anatomy.nii.gz`.
+
+## 5. Minimal working example
+
+The module reads a CT series (a DICOM folder or NIfTI), builds a mask of
+voxels at or above a threshold, and returns the mask as an overlay, a CSV
+table and an HTML report.
 
 `module.txt`:
 
 ```
 [module]
 id = threshold-overlay
-name = Пороговая маска
+name = Threshold mask
 version = 1.0.0
 command = python
 args = host_adapter.py --host-mode
@@ -264,8 +323,8 @@ inputs = ct:dicom|nifti
 outputs = overlay, mask, table, report
 requires = numpy, pydicom
 autorun = false
-param = threshold|Порог|number|300|-1000|3000|10
-param = palette|Палитра|choice|hot|hot:Hot,turbo:Turbo,viridis:Viridis
+param = threshold|Threshold|number|300|-1000|3000|10
+param = palette|Palette|choice|hot|hot:Hot,turbo:Turbo,viridis:Viridis
 ```
 
 `requirements.txt`:
@@ -279,7 +338,7 @@ pydicom
 
 ```python
 #!/usr/bin/env python3
-"""Минимальный модуль Aegleum: пороговая маска КТ + таблица + HTML-отчёт."""
+"""Minimal Aegleum module: CT threshold mask + table + HTML report."""
 import argparse
 import html
 import json
@@ -295,7 +354,7 @@ def emit(event):
 
 
 def load_request(raw):
-    # Aegleum передаёт JSON строкой; путь к файлу удобен для ручной отладки.
+    # Aegleum passes JSON as a string; a file path is convenient for manual debugging.
     text = raw.strip()
     if not text.startswith("{"):
         text = Path(text).read_text(encoding="utf-8-sig")
@@ -310,9 +369,14 @@ def find_input(request):
 
 
 def read_volume(path):
-    """Возвращает (data[z, y, x] в единицах серии, affine NIfTI в RAS)."""
+    """Returns (data[z, y, x] in series units, NIfTI affine in RAS)."""
     if path.is_file() and (path.name.endswith(".nii") or path.name.endswith(".nii.gz")):
         return read_nifti(path)
+    # series[].folder is always a directory; a NIfTI series is a .nii/.nii.gz file inside it.
+    niftis = sorted(p for p in path.iterdir()
+                    if p.is_file() and p.name.lower().endswith((".nii", ".nii.gz")))
+    if niftis:
+        return read_nifti(niftis[0])
     import pydicom
 
     slices = []
@@ -324,7 +388,7 @@ def read_volume(path):
         if "PixelData" in ds and hasattr(ds, "ImagePositionPatient"):
             slices.append(ds)
     if not slices:
-        raise RuntimeError("в папке нет DICOM-срезов с пикселями")
+        raise RuntimeError("no DICOM slices with pixel data in the folder")
     orient = [float(v) for v in slices[0].ImageOrientationPatient]
     row, col = np.array(orient[:3]), np.array(orient[3:])
     normal = np.cross(row, col)
@@ -343,7 +407,7 @@ def read_volume(path):
     else:
         dz = float(getattr(slices[0], "SliceThickness", 1) or 1)
     origin = np.array([float(v) for v in slices[0].ImagePositionPatient])
-    # Индексы NIfTI: i вдоль столбцов (направление row), j вдоль строк (направление col), k по срезам.
+    # NIfTI indices: i along columns (row direction), j along rows (column direction), k along slices.
     lps = np.eye(4)
     lps[:3, 0] = row * dx
     lps[:3, 1] = col * dy
@@ -382,7 +446,7 @@ def read_nifti(path):
 
 
 def write_nifti(path, data_zyx, affine):
-    """Несжатый NIfTI-1 float32 с sform (аффин в RAS)."""
+    """Uncompressed NIfTI-1 float32 with sform (affine in RAS)."""
     import struct
 
     nz, ny, nx = data_zyx.shape
@@ -398,7 +462,7 @@ def write_nifti(path, data_zyx, affine):
     struct.pack_into("<h", hdr, 254, 1)   # sform_code
     struct.pack_into("<12f", hdr, 280, *[float(v) for v in affine[:3, :].reshape(-1)])
     hdr[344:348] = b"n+1\0"
-    xyz = np.transpose(data_zyx, (2, 1, 0)).astype("<f4")  # порядок NIfTI: i меняется быстрее всего
+    xyz = np.transpose(data_zyx, (2, 1, 0)).astype("<f4")  # NIfTI order: i varies fastest
     Path(path).write_bytes(bytes(hdr) + b"\0\0\0\0" + xyz.tobytes(order="F"))
 
 
@@ -415,10 +479,10 @@ def main():
         palette = str(params.get("palette", "hot"))
 
         emit({"type": "hello", "tool": "threshold-overlay", "version": "1.0.0"})
-        emit({"type": "progress", "value": 0.1, "message": "Чтение серии"})
+        emit({"type": "progress", "value": 0.1, "message": "Reading series"})
         data, affine = read_volume(find_input(request))
 
-        emit({"type": "progress", "value": 0.5, "message": "Порог %.4g" % threshold})
+        emit({"type": "progress", "value": 0.5, "message": "Threshold %.4g" % threshold})
         mask = (data >= threshold).astype(np.float32)
         voxel_ml = abs(float(np.linalg.det(affine[:3, :3]))) / 1000.0
         count = int(mask.sum())
@@ -430,24 +494,24 @@ def main():
         write_nifti(mask_path, mask, affine)
         table_path = out / "summary.csv"
         table_path.write_text(
-            "Порог,Вокселей,Объём_мл\n%.6g,%d,%.3f\n" % (threshold, count, volume_ml),
+            "Threshold,Voxels,Volume_ml\n%.6g,%d,%.3f\n" % (threshold, count, volume_ml),
             encoding="utf-8")
         report_path = out / "report.html"
         report_path.write_text(
-            "<!doctype html><meta charset='utf-8'><title>Пороговая маска</title>"
-            "<h1>Пороговая маска</h1><p>Порог: %s</p><p>Вокселей: %d</p><p>Объём: %.2f мл</p>"
+            "<!doctype html><meta charset='utf-8'><title>Threshold mask</title>"
+            "<h1>Threshold mask</h1><p>Threshold: %s</p><p>Voxels: %d</p><p>Volume: %.2f ml</p>"
             % (html.escape("%.6g" % threshold), count, volume_ml),
             encoding="utf-8")
 
         emit({"type": "result", "kind": "overlay", "path": str(mask_path),
-              "label": "Порог %.4g" % threshold, "palette": palette, "vmin": 0, "vmax": 1})
-        emit({"type": "result", "kind": "table", "path": str(table_path), "label": "Сводка"})
-        emit({"type": "result", "kind": "scalar", "label": "Объём", "value": round(volume_ml, 3), "unit": "мл"})
-        emit({"type": "result", "kind": "report", "path": str(report_path), "label": "Отчёт"})
-        emit({"type": "progress", "value": 1.0, "message": "Готово"})
+              "label": "Threshold %.4g" % threshold, "palette": palette, "vmin": 0, "vmax": 1})
+        emit({"type": "result", "kind": "table", "path": str(table_path), "label": "Summary"})
+        emit({"type": "result", "kind": "scalar", "label": "Volume", "value": round(volume_ml, 3), "unit": "ml"})
+        emit({"type": "result", "kind": "report", "path": str(report_path), "label": "Report"})
+        emit({"type": "progress", "value": 1.0, "message": "Done"})
         emit({"type": "done", "code": 0})
         return 0
-    except Exception as exc:  # причина попадёт в строку статуса
+    except Exception as exc:  # the reason will appear in the status line
         emit({"type": "error", "code": 1, "message": str(exc)})
         return 1
 
@@ -456,60 +520,45 @@ if __name__ == "__main__":
     sys.exit(main())
 ```
 
-Как попробовать:
+To try it:
 
-1. Сохраните три файла в одну папку `threshold-overlay/`.
-2. В Aegleum откройте КТ-исследование, откройте панель «Модули» (`I`) →
-   «Установить модуль…» → выберите эту папку.
-3. Выберите модуль, назначьте серию на вход `ct`, задайте порог и нажмите
-   «Запустить».
+1. Save the three files in one folder, `threshold-overlay/`.
+2. In Aegleum, open a CT study, open the Modules panel (`I`) →
+   “Install module…” → **Folder** → select this folder.
+3. Select the module, assign a series to the `ct` input, set the threshold
+   and click **Run**.
 
-## 6. Отладка и советы
+## 6. Debugging and tips
 
-- Запуск из консоли без интерфейса (запрос можно положить в файл):
+- Run from a console without the UI (the request may be stored in a file):
 
   ```bash
   cd threshold-overlay
   python host_adapter.py --host-mode --request request.json
   ```
 
-  Пример `request.json`:
+  Example `request.json`:
 
   ```json
-  {"type":"request","study":"/data/study/ct","output":"/tmp/tool-results",
+  {"type":"request","lang":"en","study":"/data/study/ct","output":"/tmp/tool-results",
    "params":{"threshold":300,"palette":"hot"},
    "series":[{"role":"ct","folder":"/data/study/ct","uid":"","modality":"CT","description":""}]}
   ```
 
-- Каждая строка `stdout` должна быть либо одним JSON-объектом, либо строкой
-  журнала. Не печатайте в `stdout` прогресс-бары библиотек; перенаправьте их
-  в `stderr`.
-- Всегда делайте `flush` после события, иначе прогресс появится только в конце.
-- Ошибку описывайте событием `{"type":"error","message":"…"}` и завершайте
-  процесс с ненулевым кодом: Aegleum покажет это сообщение вместо безликого
-  «задание упало».
-- Пути с кириллицей: открывайте файлы в Python как UTF-8. На Windows
-  библиотеки, которые открывают файлы через узкую ANSI-строку (например,
-  запись NIfTI в SimpleITK), не работают с не-ASCII путями — пишите
-  результаты в ASCII-папку, например `%LOCALAPPDATA%`.
-- Зависимости перечисляйте в `requirements.txt` с версиями, если важна
-  совместимость. Тяжёлые пакеты (PyTorch, TensorFlow) ставятся долго.
-- Результаты складывайте в подпапку `output`, чтобы модули не перезаписывали
-  файлы друг друга, и возвращайте абсолютные пути.
-- Не храните в модуле адреса серверов, личные пути и данные пациентов.
-
-
-## Установка модуля из публичного репозитория GitHub
-
-Кнопка «Установить модуль…» предлагает три источника: **GitHub**, **папка** и **ZIP**.
-Иконки папки и ZIP в шапке панели «Модули» по-прежнему открывают локальную установку.
-
-Для GitHub укажите публичный репозиторий в одном из видов:
-
-- `https://github.com/owner/repo`
-- `owner/repo`
-- прямую ссылку на ZIP (`https://…/archive/….zip`)
-
-Aegleum скачивает архив через `curl` (git не нужен): сначала `archive/HEAD.zip` (ветка по умолчанию), затем `main.zip` и `master.zip`. Архив распаковывается тем же `extractZip`, одиночная папка `repo-main/` снимается, после чего создаётся `.venv` и ставятся зависимости, как при установке из ZIP.
-
-Пока модуль MR Spectroscopy не установлен, в панели «Модули» есть кнопка **MR Spectroscopy**: она ставит `nadelaevr/mrs-analysis` с GitHub в один клик. В диалоге установки с GitHub этот репозиторий подставлен по умолчанию. В базовую сборку модуль не вшивается.
+- Every `stdout` line must be either one flat JSON object or a log line. Do
+  not print library progress bars: `stderr` is read as log output too, so
+  progress bars are best disabled.
+- Always flush after an event, otherwise progress appears only at the end.
+- Describe an error with an `{"type":"error","message":"…"}` event and exit
+  with a non-zero code: Aegleum will show this message instead of a generic
+  “job failed”.
+- Non-ASCII paths: open files in Python as UTF-8. On Windows, libraries that
+  open files through a narrow ANSI string (for example, NIfTI writing in
+  SimpleITK) fail on non-ASCII paths — write results to an ASCII folder such
+  as `%LOCALAPPDATA%`.
+- Pin versions in `requirements.txt` if compatibility matters. Heavy packages
+  (PyTorch, TensorFlow) take a long time to install.
+- Put results in a subfolder of `output` named after the module `id`, so
+  that modules do not overwrite each other's files, and return absolute
+  paths.
+- Do not store server addresses, personal paths or patient data in a module.

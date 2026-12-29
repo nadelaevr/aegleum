@@ -1,19 +1,47 @@
-# Единый формат пакета модуля Aegleum
+# Aegleum module package format
 
-Модуль — это папка (или ZIP с такой папкой), которую вьюер ставит в `modules/<id>/`
-кнопкой «Установить модуль…» или `--install-module`. Вьюер **не** узнаёт
-конкретный репозиторий по именам файлов: он читает только манифест `module.txt`.
+**English** · [Русский](module-package.ru.md)
 
-## Содержимое пакета
+See also [installing modules](modules-install.md) and [writing modules](MODULES.md).
+
+A module is a folder (or a ZIP containing such a folder) that the viewer
+installs with the “Install module…” button or the `--install-module`
+command, or a public GitHub repository containing such a folder. The viewer
+does **not** recognize a module by file names: it only looks for the
+`module.txt` manifest.
+
+## Package contents
 
 ```
 my-module/
-  module.txt          # обязателен
-  host_adapter.py     # или другой entry из args
-  README.txt          # необязательно
-  origin.txt          # необязательно: путь к внешнему коду/.venv
-  .venv/              # необязательно
+  module.txt          # required; may be placed in a module/, aegleum-module/ or packaging/ subfolder
+  host_adapter.py     # the script from args (not needed if args starts with a flag, e.g. -m my_package)
+  requirements.txt    # optional: Python dependencies
+  pyproject.toml      # optional: instead of requirements.txt (or setup.py)
+  README.txt          # optional
+  .venv/              # optional: an existing environment
 ```
+
+- A ZIP may contain a single wrapper folder (`my-module-main/`, as in GitHub
+  archives): it is stripped automatically, including several nested levels,
+  as long as there is one folder and no files inside.
+- If `module.txt` is in `module/`, `aegleum-module/` or `packaging/` while
+  `requirements.txt` / `pyproject.toml` / `setup.py` are in the package
+  root, the package root is treated as the code root.
+- Instead of a folder, the `module.txt` file itself can be selected.
+- `origin.txt` and the installed `module.txt` with paths are created by the
+  installer; there is no need to put `origin.txt` in the package.
+
+## What the installer does
+
+| Source | Where the code ends up | `workdir` |
+|---|---|---|
+| ZIP or GitHub | `<modules folder>/<id>/src/` | `<modules folder>/<id>/src` |
+| folder | stays in the source folder (not copied) | the source folder |
+
+In both cases `<modules folder>/<id>/` receives `module.txt`, `origin.txt`
+and `README.txt`. `id` comes from `module.txt`; if a module with the same
+`id` is already installed, it is replaced.
 
 ## module.txt
 
@@ -25,40 +53,50 @@ version = 1.1
 command = python
 args = host_adapter.py --host-mode
 inputs = pet:dicom|nifti, t1:dicom|nifti?
-outputs = overlay, scalar, report
-requires = numpy, scipy, nibabel, ants, antspynet
-source = origin.txt
+outputs = overlay, mask, scalar, table, report, curve
+requires = numpy, scipy, nibabel
+autorun = false
 param = thr|Threshold|number|10|0|100|1
 ```
 
-- `inputs`: роль и форматы (`dicom`, `nifti`). `?` — необязательная роль.
-- `outputs`: что хост умеет показать: `overlay` (карта), `mask`, `scalar`,
-  `table`, `report`, `curve`.
-- `command`/`args`: sidecar с NDJSON (`--host-mode`).
+- `id` and `command` are required.
+- `inputs`: a role and formats (`dicom`, `nifti`). `?` marks an optional
+  role, `+` allows selecting several series, `*` means several series and an
+  optional role.
+- `outputs`: an informational list of result kinds: `overlay` (map), `mask`,
+  `scalar`, `table`, `report`, `curve`, as well as `mrs_view`,
+  `dynpet_view`, `fmri_view`.
+- `autorun = false` — changing a parameter does not rerun the module
+  automatically.
+- `command`/`args`: the launch command; the adapter talks to the viewer via
+  NDJSON.
+- See [writing modules](MODULES.md#3-the-moduletxt-manifest) for the full
+  description of the keys.
 
-## События результата (NDJSON)
+## Result events (NDJSON)
 
 ```
-{"type":"result","kind":"overlay","path":"out/ai.nii.gz","label":"AI"}
+{"type":"result","kind":"overlay","path":"out/map.nii.gz","label":"Map"}
 {"type":"result","kind":"mask","path":"out/mask.nii.gz","label":"Brain"}
-{"type":"result","kind":"scalar","label":"AI max","value":0.64,"unit":""}
-{"type":"result","kind":"table","path":"out/clusters.csv","label":"Clusters"}
-{"type":"result","kind":"report","path":"out/report.html","label":"Отчёт"}
-{"type":"result","kind":"curve","path":"out/tac.csv","label":"TAC"}
+{"type":"result","kind":"scalar","label":"Max","value":0.64,"unit":""}
+{"type":"result","kind":"table","path":"out/table.csv","label":"Table"}
+{"type":"result","kind":"report","path":"out/report.html","label":"Report"}
+{"type":"result","kind":"curve","path":"out/curve.csv","label":"Curve"}
 ```
 
-Правка маски в этом билде ещё не готова: маска только показывается.
+Each event is a flat JSON object on one line. Masks can be edited with the
+brush and eraser in the results tab.
 
-## Возможности хоста (без модулей)
+## Host capabilities (without modules)
 
-NIfTI открывается как обычная серия: просмотр, окно/уровень, скролл,
-ориентация, линейка/ROI/VOI/пороговый VOI, наложение карт, фьюжн и
-корегистрация с другим DICOM/NIfTI. Модули этим пользуются, но не обязаны
-быть установлены, чтобы открыть `.nii`.
+NIfTI opens like an ordinary series: viewing, window/level, scrolling,
+orientation, ruler/ROI/VOI/threshold VOI, map overlays, fusion and
+co-registration with another DICOM/NIfTI series. Modules use these features,
+but they do not need to be installed to open a `.nii` file.
 
-Публичный репозиторий не содержит китов модулей: `native/src/embedded_module_kits.hpp`
-генерируется `scripts/embed_module_kits.py` и по умолчанию пуст. Локальная
-персональная сборка (`--with-modules` / `-DAEGLEUM_BUNDLE_MODULES=ON`) может
-вшить киты из каталога вне репозитория:
+The public repository contains no module kits: `native/src/embedded_module_kits.hpp`
+is generated by `scripts/embed_module_kits.py` and is empty by default. A
+local personal build (`--with-modules` / `-DAEGLEUM_BUNDLE_MODULES=ON`) can
+embed kits from a directory outside the repository:
 
     python3 scripts/embed_module_kits.py --kits-dir /path/to/private-kits

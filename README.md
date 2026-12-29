@@ -47,9 +47,9 @@
 
 ### Документация
 
-- **[Как писать модули](docs/MODULES.md)** — манифест `module.txt`, протокол `--request` / JSONL, минимальный рабочий пример
-- [Установка модулей](docs/modules-install.md)
-- [Формат пакета модуля](docs/module-package.md)
+- **[Как писать модули](docs/MODULES.ru.md)** — манифест `module.txt`, протокол `--request` / JSONL, минимальный рабочий пример ([English](docs/MODULES.md))
+- [Установка модулей](docs/modules-install.ru.md) ([English](docs/modules-install.md))
+- [Формат пакета модуля](docs/module-package.ru.md) ([English](docs/module-package.md))
 
 ---
 
@@ -96,6 +96,6 @@ To build with locally embedded manifests (kits kept outside this repository), ad
 
 ### Documentation
 
-- **[Writing modules](docs/MODULES.md)** — `module.txt` manifest, `--request` / JSONL protocol, minimal working example (Russian)
-- [Installing modules](docs/modules-install.md) (Russian)
-- [Module package format](docs/module-package.md) (Russian)
+- **[Writing modules](docs/MODULES.md)** — `module.txt` manifest, `--request` / JSONL protocol, minimal working example ([Русский](docs/MODULES.ru.md))
+- [Installing modules](docs/modules-install.md) ([Русский](docs/modules-install.ru.md))
+- [Module package format](docs/module-package.md) ([Русский](docs/module-package.ru.md))
