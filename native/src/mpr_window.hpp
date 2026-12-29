@@ -3225,21 +3225,51 @@ inline void drawMprDock(HDC mem, const RECT& client) {
     HPEN pn = strokePen(ic, 2);
     HGDIOBJ op = SelectObject(mem, pn);
     HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
-    Arc(mem, cx - 7, cy - 7, cx + 8, cy + 8, cx - 7, cy, cx, cy - 7);
+    // ~270° clockwise arc: start at the left, sweep through the bottom and right, end at the top.
+    Arc(mem, cx - 7, cy - 7, cx + 8, cy + 8, cx, cy - 7, cx + 6, cy - 4);
     SelectObject(mem, ob);
     SelectObject(mem, op);
     DeleteObject(pn);
-    line(cx - 1, cy - 9, cx + 3, cy - 7, ic, 2);
-    line(cx - 1, cy - 5, cx + 3, cy - 7, ic, 2);
+    POINT head[3] = {{cx - 4, cy - 11}, {cx + 4, cy - 7}, {cx - 4, cy - 3}};
+    {
+      HBRUSH b = CreateSolidBrush(ic);
+      HPEN hp = strokePen(ic, 1);
+      HGDIOBJ ob2 = SelectObject(mem, b);
+      HGDIOBJ op2 = SelectObject(mem, hp);
+      Polygon(mem, head, 3);
+      SelectObject(mem, op2);
+      SelectObject(mem, ob2);
+      DeleteObject(b);
+      DeleteObject(hp);
+    }
     x += kBtnW + 3;
   }
   // 2. Roll (T)
   {
     const COLORREF ic = frame(2, x, kBtnW, g.tool == 2);
     const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
-    line(cx - 7, cy - 5, cx + 7, cy + 5, ic, 2);
-    line(cx - 5, cy + 7, cx + 5, cy - 7, ic, 1);
-    ring(cx - 2, cy - 2, cx + 3, cy + 3, ic, 2);
+    // Roll: flattened ellipse (rotation about the viewing axis) with an arrowhead on the upper rim.
+    {
+      HPEN pn = strokePen(ic, 2);
+      HGDIOBJ op = SelectObject(mem, pn);
+      HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
+      Ellipse(mem, cx - 8, cy - 4, cx + 9, cy + 7);
+      SelectObject(mem, ob);
+      SelectObject(mem, op);
+      DeleteObject(pn);
+    }
+    POINT head[3] = {{cx + 2, cy - 7}, {cx + 8, cy - 3}, {cx + 1, cy - 1}};
+    {
+      HBRUSH b = CreateSolidBrush(ic);
+      HPEN pn = strokePen(ic, 1);
+      HGDIOBJ ob = SelectObject(mem, b);
+      HGDIOBJ op = SelectObject(mem, pn);
+      Polygon(mem, head, 3);
+      SelectObject(mem, op);
+      SelectObject(mem, ob);
+      DeleteObject(b);
+      DeleteObject(pn);
+    }
     x += kBtnW + 3;
   }
   // 3. Pan
@@ -3248,10 +3278,14 @@ inline void drawMprDock(HDC mem, const RECT& client) {
     const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
     line(cx - 7, cy, cx + 7, cy, ic, 2);
     line(cx, cy - 7, cx, cy + 7, ic, 2);
-    line(cx - 5, cy - 2, cx - 7, cy, ic, 1);
-    line(cx - 5, cy + 2, cx - 7, cy, ic, 1);
-    line(cx + 5, cy - 2, cx + 7, cy, ic, 1);
-    line(cx + 5, cy + 2, cx + 7, cy, ic, 1);
+    line(cx - 4, cy - 3, cx - 7, cy, ic, 2);
+    line(cx - 4, cy + 3, cx - 7, cy, ic, 2);
+    line(cx + 4, cy - 3, cx + 7, cy, ic, 2);
+    line(cx + 4, cy + 3, cx + 7, cy, ic, 2);
+    line(cx - 3, cy - 4, cx, cy - 7, ic, 2);
+    line(cx + 3, cy - 4, cx, cy - 7, ic, 2);
+    line(cx - 3, cy + 4, cx, cy + 7, ic, 2);
+    line(cx + 3, cy + 4, cx, cy + 7, ic, 2);
     x += kBtnW + 3;
   }
   // 4. Zoom
@@ -3283,7 +3317,7 @@ inline void drawMprDock(HDC mem, const RECT& client) {
     HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
     Rectangle(mem, cx - 7, cy - 6, cx + 8, cy + 7);
     MoveToEx(mem, cx, cy - 6, nullptr); LineTo(mem, cx, cy + 7);
-    MoveToEx(mem, cx - 7, cy, nullptr); LineTo(mem, cx, cy);
+    MoveToEx(mem, cx - 7, cy, nullptr); LineTo(mem, cx + 8, cy);
     SelectObject(mem, ob);
     SelectObject(mem, op);
     DeleteObject(pn);
@@ -3304,9 +3338,20 @@ inline void drawMprDock(HDC mem, const RECT& client) {
   {
     const COLORREF ic = frame(8, x, kBtnW, g.tool == 5);
     const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
-    line(cx - 7, cy + 6, cx + 7, cy - 6, ic, 2);
-    line(cx - 7, cy + 3, cx - 7, cy + 7, ic, 2);
-    line(cx + 7, cy - 7, cx + 7, cy - 3, ic, 2);
+    // Ruler: diagonal rounded body with tick marks.
+    {
+      POINT body[4] = {{cx - 8, cy + 3}, {cx + 3, cy - 8}, {cx + 8, cy - 3}, {cx - 3, cy + 8}};
+      HPEN pn = strokePen(ic, 1);
+      HGDIOBJ op = SelectObject(mem, pn);
+      HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
+      Polygon(mem, body, 4);
+      SelectObject(mem, ob);
+      SelectObject(mem, op);
+      DeleteObject(pn);
+    }
+    line(cx - 4, cy + 2, cx - 2, cy + 4, ic, 1);
+    line(cx - 1, cy - 1, cx + 1, cy + 1, ic, 1);
+    line(cx + 2, cy - 4, cx + 4, cy - 2, ic, 1);
     x += kBtnW + 3;
   }
   // 9. Ellipse ROI
@@ -3349,12 +3394,23 @@ inline void drawMprDock(HDC mem, const RECT& client) {
     HPEN pn = strokePen(ic, 2);
     HGDIOBJ op = SelectObject(mem, pn);
     HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
-    Arc(mem, cx - 7, cy - 7, cx + 8, cy + 8, cx + 7, cy, cx, cy - 7);
+    // ~270° counter-clockwise arc (right->top was only 90° and looked like a hook).
+    Arc(mem, cx - 7, cy - 7, cx + 8, cy + 8, cx, cy + 7, cx - 7, cy);
     SelectObject(mem, ob);
     SelectObject(mem, op);
     DeleteObject(pn);
-    line(cx + 1, cy - 9, cx - 3, cy - 7, ic, 2);
-    line(cx + 1, cy - 5, cx - 3, cy - 7, ic, 2);
+    POINT head[3] = {{cx - 11, cy + 3}, {cx - 3, cy + 3}, {cx - 7, cy - 3}};
+    {
+      HBRUSH b = CreateSolidBrush(ic);
+      HPEN hp = strokePen(ic, 1);
+      HGDIOBJ ob2 = SelectObject(mem, b);
+      HGDIOBJ op2 = SelectObject(mem, hp);
+      Polygon(mem, head, 3);
+      SelectObject(mem, op2);
+      SelectObject(mem, ob2);
+      DeleteObject(b);
+      DeleteObject(hp);
+    }
   }
 
   // Upward-opening tooltip above hovered button

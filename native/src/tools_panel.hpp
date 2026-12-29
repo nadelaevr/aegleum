@@ -1031,20 +1031,20 @@ inline void drawToolsPanel(HDC dc, int width, int height) {
   // 1 — папка, 2 — ZIP, 3 — удалить (см. ToolsPanel::chromePress).
   drawChromeIcon(g_toolsPanel.installFolderRect, kModuleIconInstallFolder,
                  g_toolsPanel.installFolderHover, g_toolsPanel.chromePress == 1,
-                 RGB(152, 214, 178));
+                 ui_tokens::kIconResting);
   drawChromeIcon(g_toolsPanel.installZipRect, kModuleIconInstallZip,
                  g_toolsPanel.installZipHover, g_toolsPanel.chromePress == 2,
-                 RGB(144, 198, 248));
+                 ui_tokens::kIconResting);
   drawChromeIcon(g_toolsPanel.uninstallRect, kModuleIconUninstall,
                  g_toolsPanel.uninstallHover, g_toolsPanel.chromePress == 3,
-                 RGB(214, 150, 150));
+                 ui_tokens::kIconResting);
   {
     // Папка модулей: иконка Lucide из верхней панели, та же подложка.
     const RECT& fr = g_toolsPanel.modulesDirRect;
     const bool pressed = g_toolsPanel.chromePress == 5;
     drawChromeBg(fr, g_toolsPanel.modulesDirHover, pressed);
     drawIcon(dc, fr, kActionOpen,
-             (g_toolsPanel.modulesDirHover || pressed) ? RGB(255, 255, 255) : RGB(176, 196, 224));
+             (g_toolsPanel.modulesDirHover || pressed) ? ui_tokens::kIconHover : ui_tokens::kIconResting);
   }
   {
     // Открыть сохранённый результат модуля (документ со стрелкой).

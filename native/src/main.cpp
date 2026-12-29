@@ -6006,8 +6006,8 @@ inline void drawCustomCrosshairIcon(HDC dc, int left, int top, COLORREF colour) 
 }
 
 inline void drawCustomTransformIcon(HDC dc, int left, int top, COLORREF colour) {
-  GdiFlush();  // перед прямой записью в биты DIB
-  // RadiAnt-style Rotate/Flip icon: mirrored left/right triangles + vertical axis + curved rotate arc.
+  GdiFlush();
+  // Rotate / flip: mirrored triangles under a circular arrow.
   const int cr = GetRValue(colour), cg = GetGValue(colour), cb = GetBValue(colour);
   auto ptInTri = [](float px, float py, float ax, float ay, float bx, float by, float cx, float cy) {
     float d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
@@ -6024,6 +6024,7 @@ inline void drawCustomTransformIcon(HDC dc, int left, int top, COLORREF colour) 
     float t = len2 > 1e-6f ? std::clamp((wx * vx + wy * vy) / len2, 0.0f, 1.0f) : 0.0f;
     return std::hypot(px - (ax + t * vx), py - (ay + t * vy));
   };
+  const float ax = 10.6f;
   for (int y = 0; y < kPanelIconSize; ++y) {
     for (int x = 0; x < kPanelIconSize; ++x) {
       int cov = 0;
@@ -6032,21 +6033,60 @@ inline void drawCustomTransformIcon(HDC dc, int left, int top, COLORREF colour) 
           const float px = x + (sx + 0.5f) * 0.25f;
           const float py = y + (sy + 0.5f) * 0.25f;
           bool hit = false;
-          // Dashed/solid vertical mirror axis at x=12, y=6..20
-          if (std::fabs(px - 12.0f) <= 0.75f && py >= 6.5f && py <= 20.0f) hit = true;
-          // Solid left triangle: (9.5, 9) -> (9.5, 19) -> (3.5, 19)
-          if (ptInTri(px, py, 9.6f, 9.0f, 9.6f, 19.2f, 3.6f, 19.2f)) hit = true;
-          // Outlined right triangle: (14.4, 9) -> (14.4, 19.2) -> (20.4, 19.2)
-          float dTri = std::min({distSeg(px, py, 14.4f, 9.0f, 14.4f, 19.2f),
-                                 distSeg(px, py, 14.4f, 19.2f, 20.4f, 19.2f),
-                                 distSeg(px, py, 20.4f, 19.2f, 14.4f, 9.0f)});
-          if (dTri <= 0.85f) hit = true;
-          // Top curved rotate arrow arc centered at (12, 8.5), radius 5.2, upper half
-          const float dx = px - 12.0f, dy = py - 8.5f;
-          const float r = std::hypot(dx, dy);
-          if (dy <= -1.2f && std::fabs(r - 5.2f) <= 0.85f && std::fabs(dx) <= 4.8f) hit = true;
-          // Small arrowhead on right end of arc
-          if (ptInTri(px, py, 16.5f, 3.0f, 18.2f, 6.4f, 14.6f, 6.0f)) hit = true;
+          if (std::fabs(px - ax) <= 0.6f && py >= 10.4f && py <= 20.8f) hit = true;
+          if (ptInTri(px, py, 8.6f, 11.6f, 8.6f, 20.2f, 3.0f, 20.2f)) hit = true;
+          const float dTri = std::min({distSeg(px, py, 12.6f, 11.6f, 12.6f, 20.2f),
+                                       distSeg(px, py, 12.6f, 20.2f, 18.2f, 20.2f),
+                                       distSeg(px, py, 18.2f, 20.2f, 12.6f, 11.6f)});
+          if (dTri <= 0.7f) hit = true;
+          // Circular arrow above: ~240 degrees, open at lower left, arrowhead pointing left.
+          const float cx = 10.6f, cy = 6.6f, rad = 4.6f;
+          const float dx = px - cx, dy = py - cy;
+          const float rr = std::hypot(dx, dy);
+          float ang = std::atan2(dy, dx);  // y down
+          if (ang < 0) ang += 6.2831853f;
+          // keep arc from about 200 deg to 20 deg going the long way through the top (negative y)
+          const bool onTop = dy < 1.2f;
+          if (std::fabs(rr - rad) <= 0.68f && onTop && !(dx < -1.5f && dy > -0.4f)) hit = true;
+          // arrowhead at left end, pointing down
+          if (ptInTri(px, py, 2.6f, 6.2f, 7.2f, 4.2f, 6.4f, 9.6f)) hit = true;
+          if (hit) ++cov;
+        }
+      }
+      if (cov > 0) blendPixel(dc, left + x, top + y, cr, cg, cb, (cov * 255 + 8) / 16);
+    }
+  }
+}
+
+inline void drawCustomLassoIcon(HDC dc, int left, int top, COLORREF colour) {
+  GdiFlush();
+  // Lasso: open teardrop loop with a rope tail that curls, not a magnifier.
+  const int cr = GetRValue(colour), cg = GetGValue(colour), cb = GetBValue(colour);
+  auto distSeg = [](float px, float py, float ax, float ay, float bx, float by) {
+    float vx = bx - ax, vy = by - ay;
+    float wx = px - ax, wy = py - ay;
+    float len2 = vx * vx + vy * vy;
+    float t = len2 > 1e-6f ? std::clamp((wx * vx + wy * vy) / len2, 0.0f, 1.0f) : 0.0f;
+    return std::hypot(px - (ax + t * vx), py - (ay + t * vy));
+  };
+  const float loop[][2] = {
+      {11.0f, 3.4f}, {16.8f, 5.2f}, {18.4f, 10.0f}, {15.6f, 14.2f},
+      {10.4f, 15.0f}, {6.0f, 12.2f}, {5.6f, 7.2f}, {11.0f, 3.4f}};
+  for (int y = 0; y < kPanelIconSize; ++y) {
+    for (int x = 0; x < kPanelIconSize; ++x) {
+      int cov = 0;
+      for (int sy = 0; sy < 4; ++sy) {
+        for (int sx = 0; sx < 4; ++sx) {
+          const float px = x + (sx + 0.5f) * 0.25f;
+          const float py = y + (sy + 0.5f) * 0.25f;
+          float best = 1e9f;
+          for (int i = 0; i < 7; ++i)
+            best = std::min(best, distSeg(px, py, loop[i][0], loop[i][1], loop[i+1][0], loop[i+1][1]));
+          bool hit = best <= 0.72f;
+          // rope leaves bottom of loop, crosses, and curls to the lower left
+          if (distSeg(px, py, 12.4f, 14.6f, 9.2f, 18.4f) <= 0.72f) hit = true;
+          if (distSeg(px, py, 9.2f, 18.4f, 4.6f, 19.6f) <= 0.72f) hit = true;
+          if (distSeg(px, py, 4.6f, 19.6f, 3.4f, 16.8f) <= 0.72f) hit = true;
           if (hit) ++cov;
         }
       }
@@ -6178,6 +6218,10 @@ void drawIcon(HDC dc, const RECT& rect, int action, COLORREF colour, bool active
   }
   if (action == kActionTransform) {
     drawCustomTransformIcon(dc, left, top, colour);
+    return;
+  }
+  if (action == kActionArea) {
+    drawCustomLassoIcon(dc, left, top, colour);
     return;
   }
   // Map enum indices after kActionTransform back to kPanelIconMasks (kActionTransform was inserted after kActionInvert)
@@ -18452,8 +18496,11 @@ void drawVol3dPanel(HDC dc, int width, int height) {
       POINT head[3] = {{cx - 4, cy - r - 4}, {cx - 4, cy - r + 4}, {cx + 3, cy - r}};
       poly(head, 3, c, CLR_INVALID);
     } else {
-      arc(cx - r, cy - r, cx + r + 1, cy + r + 1, cx + r, cy, cx, cy - r, c, 2);
-      POINT head[3] = {{cx + 4, cy - r - 4}, {cx + 4, cy - r + 4}, {cx - 3, cy - r}};
+      // Counter-clockwise ~270°: GDI/Cairo arcs run counter-clockwise from start to end,
+      // so start at the bottom and end at the left. The old right->top span was only 90°
+      // and looked like a paper plane.
+      arc(cx - r, cy - r, cx + r + 1, cy + r + 1, cx, cy + r, cx - r, cy, c, 2);
+      POINT head[3] = {{cx - r - 4, cy + 4}, {cx - r + 4, cy + 4}, {cx - r, cy - 3}};
       poly(head, 3, c, CLR_INVALID);
     }
   };
@@ -18577,12 +18624,12 @@ void drawVol3dPanel(HDC dc, int width, int height) {
   {
     const COLORREF icon = frame(g_vol3d.rotateRect, 11, x, kBtnW, g_tool == kToolNone);
     RECT& r = g_vol3d.rotateRect;
-    const int cx = (r.left + r.right) / 2 - 1, cy = (r.top + r.bottom) / 2;
-    orbit(cx, cy, 9, true, icon);
-    static HFONT rFont = CreateFontW(-11, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    orbit(cx, cy, 7, true, icon);
+    static HFONT rFont = CreateFontW(-9, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    RECT rr{cx - 6, cy - 6, cx + 7, cy + 7};
+    RECT rr{cx - 5, cy - 4, cx + 6, cy + 6};
     text(rr, L"R", icon, rFont);
     x = r.right + 9;
   }
