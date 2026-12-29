@@ -157,6 +157,10 @@ if(BUILD_TESTING)
   target_link_libraries(cpr_math_test PRIVATE pet_core)
   add_test(NAME cpr_math_test COMMAND cpr_math_test)
 
+  add_executable(vessel_track_test core/tests/vessel_track_test.cpp)
+  target_link_libraries(vessel_track_test PRIVATE pet_core)
+  add_test(NAME vessel_track_test COMMAND vessel_track_test)
+
   add_executable(vr_render_test core/tests/vr_render_test.cpp)
   target_link_libraries(vr_render_test PRIVATE pet_core)
   add_test(NAME vr_render_test COMMAND vr_render_test)

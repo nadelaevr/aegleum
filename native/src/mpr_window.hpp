@@ -27,6 +27,7 @@
 #include <atomic>
 
 #include "pet/cpr_math.hpp"
+#include "pet/vessel_track.hpp"
 
 namespace mpr3d {
 
@@ -211,10 +212,15 @@ struct State {
   V3 cprN{};  // нормаль панели, в которой поставлена первая точка кривой
   V3 cprU{}, cprV{};  // оси той же панели (базис плоскости проекции)
   bool cprPlaneSet = false;
+  // Автотрекинг артерии (КТ-АГ, 2 клика: начало → конец, 3-й клик продлевает).
+  bool trackHasStart = false;
+  bool trackHasSegment = false;
+  V3 trackStartMm{};
+  V3 trackLastEndMm{};
   POINT hover{};  // последняя позиция мыши без кнопки: резиновая нить и визир
   bool hoverValid = false;
   RECT dockBounds{};
-  RECT dockBtn[13]{};
+  RECT dockBtn[14]{};
   int dockHover = -1;
   // Криволинейная реконструкция вдоль кривой. Два классических режима:
   // 0 — выпрямленный (Straightened): кривая вертикально по центру кадра;
@@ -259,6 +265,11 @@ struct State {
   bool cprProjHeavyOverlap = false;
   Plane cpr;                // буфер отображения CPR (w, h, rgb, DIB)
   Plane cprRef[4];          // 0: Аксиальный, 1: Корональный, 2: Сагиттальный, 3: Сечение ⊥ T(s)
+  double cprRefZoom[4] = {1.0, 1.0, 1.0, 1.0};
+  double cprRefPanX[4] = {0.0, 0.0, 0.0, 0.0};  // мм вдоль u
+  double cprRefPanY[4] = {0.0, 0.0, 0.0, 0.0};  // мм вдоль v
+  int cprDragRef = -1;      // -1: основная панель CPR, 0..3: панель анатомии
+  int cprActiveRef = -1;    // последняя активная панель анатомии (-1: CPR)
   unsigned cprEpoch = 1;
   unsigned cprRenderedEpoch = 0;
   int cprRenderedMode = -1;
@@ -1253,6 +1264,8 @@ inline void resetDraftState() {
   g.angleStage = 0;
   g.cprPts.clear();
   g.cprPlaneSet = false;
+  g.trackHasStart = false;
+  g.trackHasSegment = false;
 }
 
 inline int hitPlane(int x, int y) {
@@ -1817,6 +1830,41 @@ inline void drawMeasures(HDC dc, int view) {
     }
   }
 
+  // Автотрекинг артерии (КТ-АГ): стартовый маркер и подсказка.
+  if (g.tool == 12 && g.trackHasStart) {
+    const POINT sp = mmToScreen(view, g.trackStartMm);
+    HPEN pen = CreatePen(PS_SOLID, 2, ui_tokens::kAccent);
+    HGDIOBJ old = SelectObject(dc, pen);
+    HGDIOBJ oldB = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Ellipse(dc, sp.x - 6, sp.y - 6, sp.x + 7, sp.y + 7);
+    if (cprHoverHere) {
+      MoveToEx(dc, sp.x, sp.y, nullptr);
+      LineTo(dc, g.hover.x, g.hover.y);
+    }
+    SelectObject(dc, oldB);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+    RECT dot{sp.x - 2, sp.y - 2, sp.x + 3, sp.y + 3};
+    HBRUSH br = CreateSolidBrush(ui_tokens::kAccent);
+    FillRect(dc, &dot, br);
+    DeleteObject(br);
+    if (cprHoverHere) {
+      SetBkMode(dc, TRANSPARENT);
+      SetTextColor(dc, ui_tokens::kAccent);
+      const wchar_t* hint = g.trackHasSegment
+                                ? L"Автотрекинг: ЛКМ — продлить артерию, Esc — выход"
+                                : L"Автотрекинг: ЛКМ — конец сосуда (в любой панели)";
+      const RECT area = g.plane[view].area;
+      SIZE hs{};
+      GetTextExtentPoint32W(dc, hint, static_cast<int>(wcslen(hint)), &hs);
+      int hx = g.hover.x + 10;
+      int hy = g.hover.y + 10;
+      if (hx + hs.cx > area.right - 4) hx = std::max<int>(area.left + 4, area.right - 4 - hs.cx);
+      if (hy + hs.cy > area.bottom - 4) hy = std::max<int>(area.top + 4, area.bottom - 4 - hs.cy);
+      TextOutW(dc, hx, hy, hint, static_cast<int>(wcslen(hint)));
+    }
+  }
+
   // Принятая кривая CPR остаётся видна во всех панелях как ориентир.
   if (!g.cprVisible && g.tool != 11 && !g.cprCurve.empty()) {
     HPEN pen = CreatePen(PS_SOLID, 2, RGB(90, 170, 210));
@@ -2144,6 +2192,14 @@ inline void cprFitView() {
 
 // Начальный вид для режима: выпрямленный — вписываем длину и поперечный FOV
 // (~88% высоты, честный 1:1 по мм/px), изогнутый — вписываем проекцию сосуда.
+inline void cprResetRefViews() {
+  for (int i = 0; i < 4; ++i) {
+    g.cprRefZoom[i] = 1.0;
+    g.cprRefPanX[i] = 0.0;
+    g.cprRefPanY[i] = 0.0;
+  }
+}
+
 inline void cprResetView() {
   if (g.cprMode == 1) {
     cprFitView();
@@ -2155,6 +2211,7 @@ inline void cprResetView() {
     g.cprPanX = 0.0;
     g.cprPanY = 0.0;
   }
+  cprResetRefViews();
 }
 
 // Поле карты Вороного с запасом вокруг окна (px): панорамирование в
@@ -2777,6 +2834,27 @@ inline void cprInitCursorDefault(bool syncMain) {
   cprSetCursorFromPoint(pt, sMid, 0.0, syncMain);
 }
 
+inline int hitCprRefPanel(int x, int y) {
+  if (!g.cprVisible || !g.cprAnatomy) return -1;
+  for (int idx = 0; idx < 4; ++idx) {
+    const RECT r = cprRefPanelRect(idx);
+    if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return idx;
+  }
+  return -1;
+}
+
+inline bool cprRefScreenToMm(int idx, int sx, int sy, V3& outMm) {
+  if (idx < 0 || idx >= 4 || !g.cprVisible || !g.cprAnatomy) return false;
+  const Plane& p = g.cprRef[idx];
+  const RECT r = cprRefPanelRect(idx);
+  if (p.w <= 0 || p.h <= 0 || p.renderedMm <= 0.0) return false;
+  const double dx = (sx - (r.left + p.w * 0.5)) * p.renderedMm;
+  const double dy = (sy - (r.top + p.h * 0.5)) * p.renderedMm;
+  outMm = add(p.renderedBase, add(mul(p.renderedU, dx), mul(p.renderedV, dy)));
+  clampCenter(outMm);
+  return true;
+}
+
 // Рендер 4 синхронных панелей анатомии справа от CPR (Q / F3):
 //   0 — Аксиальный, 1 — Корональный, 2 — Сагиттальный, 3 — Поперечное сечение ⊥ T(s).
 inline void renderCprRefPanes(bool fast) {
@@ -2807,21 +2885,24 @@ inline void renderCprRefPanes(bool fast) {
     p.area = r;
 
     V3 u, v, n, base;
-    double fovMm;
+    double baseFovMm;
     if (idx < 3) {
       u = g.startPlane[idx].u;
       v = g.startPlane[idx].v;
       n = g.startPlane[idx].n;
       const V3 diff = sub(g.cprCursorMm, volCenter);
       base = add(volCenter, mul(n, dot(diff, n)));
-      fovMm = fullExtent;
+      baseFovMm = fullExtent;
     } else {
       u = crossU;
       v = crossV;
       n = cTan;
       base = cPt;
-      fovMm = 36.0;
+      baseFovMm = 36.0;
     }
+    const double zoom = std::clamp(g.cprRefZoom[idx], 0.5, 16.0);
+    const double fovMm = baseFovMm / zoom;
+    base = add(base, add(mul(u, g.cprRefPanX[idx]), mul(v, g.cprRefPanY[idx])));
     const double mmPx = fovMm / static_cast<double>(std::max(1, std::min(pw, ph)));
 
     const bool fresh = p.rendered && p.w == pw && p.h == ph && p.renderedFast == fast &&
@@ -2942,12 +3023,13 @@ inline void drawCprRefPanes(HDC dc) {
       SelectObject(dc, oldPen);
       DeleteObject(curvePen);
     } else if (idx == 3) {
+      V3 cPt, cTan, cN, cB;
+      cprSampleAt(g.cprCursorS, cPt, cTan, cN, cB);
+      const POINT cp0 = projPt(cPt);
       HPEN cPen = CreatePen(PS_SOLID, 1, RGB(70, 185, 235));
       HGDIOBJ oldPen = SelectObject(dc, cPen);
       HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-      const int ix = static_cast<int>(std::lround(cx));
-      const int iy = static_cast<int>(std::lround(cy));
-      Ellipse(dc, ix - 4, iy - 4, ix + 5, iy + 5);
+      Ellipse(dc, cp0.x - 4, cp0.y - 4, cp0.x + 5, cp0.y + 5);
       SelectObject(dc, oldBrush);
       SelectObject(dc, oldPen);
       DeleteObject(cPen);
@@ -2970,7 +3052,8 @@ inline void drawCprRefPanes(HDC dc) {
       DeleteObject(crossPen);
     }
 
-    HPEN borderPen = CreatePen(PS_SOLID, 1, ui_tokens::kBorderPaneGrid);
+    const COLORREF brdCol = (g.cprActiveRef == idx) ? ui_tokens::kAccent : ui_tokens::kBorderPaneGrid;
+    HPEN borderPen = CreatePen(PS_SOLID, 1, brdCol);
     HGDIOBJ oldPen = SelectObject(dc, borderPen);
     HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
     Rectangle(dc, r.left, r.top, r.right, r.bottom);
@@ -2978,9 +3061,18 @@ inline void drawCprRefPanes(HDC dc) {
     SelectObject(dc, oldPen);
     DeleteObject(borderPen);
 
+    wchar_t lbl[64];
+    const double z = std::clamp(g.cprRefZoom[idx], 0.5, 16.0);
+    if (idx == 3) {
+      swprintf(lbl, 64, L"Сечение ⊥ (%.0f мм)", 36.0 / z);
+    } else if (std::abs(z - 1.0) > 0.04) {
+      swprintf(lbl, 64, L"%ls · %.1f×", kNames[idx], z);
+    } else {
+      swprintf(lbl, 64, L"%ls", kNames[idx]);
+    }
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(230, 230, 230));
-    TextOutW(dc, r.left + 6, r.top + 5, kNames[idx], static_cast<int>(wcslen(kNames[idx])));
+    TextOutW(dc, r.left + 6, r.top + 5, lbl, static_cast<int>(wcslen(lbl)));
 
     RestoreDC(dc, -1);
   }
@@ -3022,17 +3114,21 @@ inline void buildCprCurve() {
   g.cprLengthMm = cf.lengthMm;
 }
 
-inline void finishCprCurve() {
+inline void finishCprCurve(bool keepAutoTrack = false) {
   if (g.cprPts.size() < 2) {
-    resetDraftState();
-    g.tool = 0;
+    if (!keepAutoTrack) {
+      resetDraftState();
+      g.tool = 0;
+    }
     g.dirty = true;
     return;
   }
   buildCprCurve();
   if (g.cprCurve.size() < 2 || g.cprLengthMm <= 0.0) {
-    resetDraftState();
-    g.tool = 0;
+    if (!keepAutoTrack) {
+      resetDraftState();
+      g.tool = 0;
+    }
     g.dirty = true;
     return;
   }
@@ -3051,9 +3147,61 @@ inline void finishCprCurve() {
   cprResetView();
   cprInitCursorDefault(false);
   ++g.cprEpoch;
-  resetDraftState();
-  g.tool = 0;
+  if (!keepAutoTrack) {
+    resetDraftState();
+    g.tool = 0;
+  }
   g.dirty = true;
+}
+
+inline void runVesselAutoTrack(int planeIdx, V3 clickedMm) {
+  if (g.voxels.empty() || g.nx < 2 || g.ny < 2 || g.nz < 2) return;
+  const pet::vessel::VolumeView vol{
+      g.voxels.data(), g.nx, g.ny, g.nz, g.sx, g.sy, g.sz, g.slope, g.intercept};
+  if (!g.trackHasStart) {
+    const auto snapped = pet::vessel::detail::snapSeedToLumen(
+        vol, {clickedMm.x, clickedMm.y, clickedMm.z}, 3.5);
+    g.trackStartMm = {snapped[0] * g.sx, snapped[1] * g.sy, snapped[2] * g.sz};
+    g.trackLastEndMm = g.trackStartMm;
+    g.trackHasStart = true;
+    g.trackHasSegment = false;
+    const int pIdx = std::clamp(planeIdx, 0, 2);
+    g.cprPlane = pIdx;
+    g.cprPlaneSet = true;
+    g.cprN = g.plane[pIdx].n;
+    g.cprU = g.plane[pIdx].u;
+    g.cprV = g.plane[pIdx].v;
+    g.cprPts.clear();
+    g.cprPts.push_back(g.trackStartMm);
+    g.dirty = true;
+    return;
+  }
+  const V3 segStart = g.trackHasSegment ? g.trackLastEndMm : g.trackStartMm;
+  const pet::vessel::TrackResult tr = pet::vessel::trackVesselCenterline(
+      vol, {segStart.x, segStart.y, segStart.z}, {clickedMm.x, clickedMm.y, clickedMm.z});
+  if (!tr.ok || tr.controlPointsMm.size() < 2) return;
+  if (!g.trackHasSegment) {
+    g.cprPts.clear();
+    g.cprPts.reserve(tr.controlPointsMm.size());
+    for (const auto& q : tr.controlPointsMm) g.cprPts.push_back({q.x, q.y, q.z});
+  } else {
+    g.cprPts.reserve(g.cprPts.size() + tr.controlPointsMm.size());
+    for (std::size_t i = 1; i < tr.controlPointsMm.size(); ++i) {
+      const auto& q = tr.controlPointsMm[i];
+      g.cprPts.push_back({q.x, q.y, q.z});
+    }
+  }
+  g.trackLastEndMm = g.cprPts.back();
+  g.trackHasSegment = true;
+  if (!g.cprPlaneSet) {
+    const int pIdx = std::clamp(planeIdx, 0, 2);
+    g.cprPlane = pIdx;
+    g.cprPlaneSet = true;
+    g.cprN = g.plane[pIdx].n;
+    g.cprU = g.plane[pIdx].u;
+    g.cprV = g.plane[pIdx].v;
+  }
+  finishCprCurve(/*keepAutoTrack=*/true);
 }
 
 // Переключить режим CPR: выпрямленный ↔ изогнутый (Tab, клик по верхней
@@ -3088,7 +3236,7 @@ inline bool mprDockHit(int x, int y) {
 
 inline int mprDockHitId(int x, int y) {
   if (!mprDockHit(x, y)) return -1;
-  for (int i = 0; i < 13; ++i) {
+  for (int i = 0; i < 14; ++i) {
     const RECT& r = g.dockBtn[i];
     if (r.right > r.left && x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
   }
@@ -3111,7 +3259,14 @@ inline void drawMprDock(HDC mem, const RECT& client) {
   // Minimal floating top-right status pill matching 3D viewport HUD
   {
     wchar_t hud[192];
-    if (g.cprVisible) {
+    if (g.tool == 12 && !g.trackHasStart) {
+      swprintf(hud, 192, L"Автотрекинг: кликните начало сосуда");
+    } else if (g.tool == 12 && !g.trackHasSegment) {
+      swprintf(hud, 192, L"Автотрекинг: кликните конец сосуда");
+    } else if (g.tool == 12 && g.cprVisible) {
+      swprintf(hud, 192, L"Автотрекинг · %.1f мм · W/L %.0f/%.0f · Esc — выход",
+               g.cprLengthMm, g.ww, g.wl);
+    } else if (g.cprVisible) {
       swprintf(hud, 192, L"CPR %ls · W/L %.0f/%.0f · %.1f мм",
                g.cprMode == 1 ? L"изогнутый" : L"выпрямленный", g.ww, g.wl, g.cprLengthMm);
     } else if (g.thickness > 0.2) {
@@ -3149,11 +3304,11 @@ inline void drawMprDock(HDC mem, const RECT& client) {
   constexpr int kSlabW = 54;
   constexpr int kDockH = 40;
   constexpr int kPadX = 12;
-  // 5 nav + div + slab + 2 view + div + 3 tools + div + 2 utility
+  // 5 nav + div + slab + 2 view + div + 4 tools + div + 2 utility
   const int contentW =
       (5 * kBtnW + 4 * 3) + 9 +
       (kSlabW + 3 + 2 * kBtnW + 3) + 9 +
-      (3 * kBtnW + 2 * 3) + 9 +
+      (4 * kBtnW + 3 * 3) + 9 +
       (2 * kBtnW + 3);
   const int dockW = std::min(width - 24, contentW + kPadX * 2);
   const int dockBottom = std::max(kDockH + 8, height - 16);
@@ -3363,18 +3518,36 @@ inline void drawMprDock(HDC mem, const RECT& client) {
   }
   // 10. CPR curve
   {
-    const COLORREF ic = frame(10, x, kBtnW, g.tool == 11 || g.cprVisible);
+    const COLORREF ic = frame(10, x, kBtnW, g.tool == 11 || (g.cprVisible && g.tool != 12));
     const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
     line(cx - 7, cy + 5, cx - 2, cy - 4, ic, 2);
     line(cx - 2, cy - 4, cx + 3, cy + 3, ic, 2);
     line(cx + 3, cy + 3, cx + 7, cy - 5, ic, 2);
+    x += kBtnW + 3;
+  }
+  // 11. CTA Artery Auto-Track (2-click vessel centerline)
+  {
+    const COLORREF ic = frame(11, x, kBtnW, g.tool == 12);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    // Smooth S-curved vessel path between two crisp endpoint seed nodes
+    line(cx - 6, cy + 5, cx - 3, cy - 1, ic, 2);
+    line(cx - 3, cy - 1, cx + 3, cy + 1, ic, 2);
+    line(cx + 3, cy + 1, cx + 6, cy - 5, ic, 2);
+    HBRUSH nb = CreateSolidBrush(ic);
+    HGDIOBJ ob = SelectObject(mem, nb);
+    HGDIOBJ op = SelectObject(mem, GetStockObject(NULL_PEN));
+    Ellipse(mem, cx - 9, cy + 3, cx - 3, cy + 9);
+    Ellipse(mem, cx + 3, cy - 9, cx + 9, cy - 3);
+    SelectObject(mem, op);
+    SelectObject(mem, ob);
+    DeleteObject(nb);
     x += kBtnW + 9;
   }
   divider(x);
 
-  // 11. Menu (⋯)
+  // 12. Menu (⋯)
   {
-    const COLORREF ic = frame(11, x, kBtnW, false);
+    const COLORREF ic = frame(12, x, kBtnW, false);
     const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
     HBRUSH db = CreateSolidBrush(ic);
     HGDIOBJ ob = SelectObject(mem, db);
@@ -3387,9 +3560,9 @@ inline void drawMprDock(HDC mem, const RECT& client) {
     DeleteObject(db);
     x += kBtnW + 3;
   }
-  // 12. Reset view
+  // 13. Reset view
   {
-    const COLORREF ic = frame(12, x, kBtnW, false);
+    const COLORREF ic = frame(13, x, kBtnW, false);
     const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
     HPEN pn = strokePen(ic, 2);
     HGDIOBJ op = SelectObject(mem, pn);
@@ -3414,8 +3587,8 @@ inline void drawMprDock(HDC mem, const RECT& client) {
   }
 
   // Upward-opening tooltip above hovered button
-  if (g.dockHover >= 0 && g.dockHover < 13) {
-    static const wchar_t* kTips[13] = {
+  if (g.dockHover >= 0 && g.dockHover < 14) {
+    static const wchar_t* kTips[14] = {
         L"Навигация и перекрестие",
         L"Вращение осей (R)",
         L"Крен (T)",
@@ -3427,6 +3600,7 @@ inline void drawMprDock(HDC mem, const RECT& client) {
         L"Линейка",
         L"Эллипс ROI",
         L"CPR — криволинейная реконструкция",
+        L"Автотрекинг артерии (КТ-АГ: 2 клика — начало и конец)",
         L"Меню 3D MPR (ПКМ)",
         L"Сбросить вид и оси",
     };
@@ -3736,6 +3910,8 @@ inline void resetScene() {
     g.plane[i].dibStale = true;
   }
   g.maximized = -1;
+  if (g.cprVisible) cprResetView();
+  else cprResetRefViews();
   g.dirty = true;
 }
 
@@ -4094,6 +4270,7 @@ inline void showMenu(HWND window, int x, int y) {
   AppendMenuW(menu, MF_STRING, 13, L"Пороговый VOI: коробка + порог (V)");
   AppendMenuW(menu, MF_STRING, 14, L"Сферический VOI (S)");
   AppendMenuW(menu, MF_STRING, 15, L"CPR: криволинейная реконструкция по кривой (C)");
+  AppendMenuW(menu, MF_STRING, 24, L"CPR: автотрекинг артерии (КТ-АГ, 2 клика)");
   if (g.cprLengthMm > 0.0) {
     AppendMenuW(menu, MF_STRING, 16,
                 g.cprVisible ? L"CPR: вернуться к плоскостям (Esc)" : L"CPR: показать реконструкцию");
@@ -4140,6 +4317,7 @@ inline void showMenu(HWND window, int x, int y) {
   if (cmd == 13) g.tool = 9;
   if (cmd == 14) g.tool = 10;
   if (cmd == 15) { resetDraftState(); g.cprVisible = false; g.tool = 11; }
+  if (cmd == 24) { resetDraftState(); g.cprVisible = false; g.tool = 12; }
   if (cmd == 16 && g.cprLengthMm > 0.0) g.cprVisible = !g.cprVisible;
   if (cmd == 20) toggleCprMode();
   if (cmd == 21) g.cprGuide = !g.cprGuide;
@@ -4237,8 +4415,20 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
               }
               g.dirty = true;
               break;
-            case 11: showMenu(window, x, std::max(10, static_cast<int>(g.dockBounds.top) - 10)); return 0;
-            case 12: resetScene(); g.dirty = true; break;
+            case 11:
+              if (g.tool == 12) {
+                g.tool = 0;
+                g.trackHasStart = false;
+                g.trackHasSegment = false;
+              } else {
+                resetDraftState();
+                g.cprVisible = false;
+                g.tool = 12;
+              }
+              g.dirty = true;
+              break;
+            case 12: showMenu(window, x, std::max(10, static_cast<int>(g.dockBounds.top) - 10)); return 0;
+            case 13: resetScene(); g.dirty = true; break;
             default: break;
           }
           InvalidateRect(window, nullptr, FALSE);
@@ -4246,19 +4436,51 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         return 0;
       }
       if (g.cprVisible) {
+        const int refIdx = hitCprRefPanel(x, y);
+        const bool shift = GetKeyState(VK_SHIFT) < 0;
+        const bool ctrl = GetKeyState(VK_CONTROL) < 0;
+        g.cprActiveRef = refIdx;
+        g.cprDragRef = refIdx;
+        g.last = POINT{x, y};
+        g.press = POINT{x, y};
+        g.moved = false;
+        if (refIdx >= 0) {
+          if (message == WM_LBUTTONDOWN && g.tool == 12 && refIdx < 3) {
+            V3 mm{};
+            if (cprRefScreenToMm(refIdx, x, y, mm)) {
+              runVesselAutoTrack(refIdx, mm);
+              InvalidateRect(window, nullptr, FALSE);
+            }
+            return 0;
+          }
+          if (message == WM_RBUTTONDOWN) {
+            g.rightClick = true;
+            g.rightAt = POINT{x, y};
+            g.drag = 14;  // ПКМ по панели анатомии: окно (W/L), короткий клик — меню
+          } else if (message == WM_MBUTTONDOWN) {
+            g.drag = 14;  // СКМ: окно (W/L)
+          } else if (g.tool == 3 || ctrl) {
+            g.drag = 16;  // зум панели анатомии
+          } else {
+            g.drag = 17;  // панорама панели анатомии (короткий клик — 3D-курсор)
+          }
+          SetCapture(window);
+          InvalidateRect(window, nullptr, FALSE);
+          return 0;
+        }
+        // Основная панель CPR
         if (message == WM_MBUTTONDOWN) {
           g.drag = 14;
-          g.last = POINT{x, y};
-          g.press = POINT{x, y};
-          g.moved = false;
-          SetCapture(window);
-        } else if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN) {
-          g.drag = message == WM_LBUTTONDOWN ? 11 : 13;
-          g.last = POINT{x, y};
-          g.press = POINT{x, y};
-          g.moved = false;
-          SetCapture(window);
+        } else if (message == WM_RBUTTONDOWN) {
+          g.rightClick = true;
+          g.rightAt = POINT{x, y};
+          g.drag = shift ? 14 : 13;
+        } else if (g.tool == 3 || ctrl) {
+          g.drag = 15;  // зум основной панели CPR
+        } else {
+          g.drag = 11;  // панорама основной панели CPR
         }
+        SetCapture(window);
         return 0;
       }
       const int plane = hitPlane(x, y);
@@ -4326,6 +4548,14 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         g.drag = 0;
         ReleaseCapture();
         g.dirty = true;
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+      } else if (message == WM_LBUTTONDOWN && g.tool == 12) {
+        double ix = 0, iy = 0;
+        screenToImage(plane, x, y, ix, iy);
+        runVesselAutoTrack(plane, imageToMm(plane, ix, iy));
+        g.drag = 0;
+        ReleaseCapture();
         InvalidateRect(window, nullptr, FALSE);
         return 0;
       } else if (message == WM_LBUTTONDOWN && g.tool == 11) {
@@ -4455,8 +4685,8 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
             g.dirty = true;
           }
         }
-        if (moved && (g.tool == 7 || g.tool == 11 || g.cprVisible)) {
-          if (g.tool == 7 || g.tool == 11) g.dirty = true;
+        if (moved && (g.tool == 7 || g.tool == 11 || g.tool == 12 || g.cprVisible)) {
+          if (g.tool == 7 || g.tool == 11 || g.tool == 12) g.dirty = true;
           InvalidateRect(window, nullptr, FALSE);
         }
         return 0;
@@ -4478,6 +4708,7 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         return 0;
       }
       if (g.drag == 13) {
+        if (std::abs(x - g.press.x) > 3 || std::abs(y - g.press.y) > 3) g.moved = true;
         // CPR: поворот — в выпрямленном вокруг центральной линии (scanDir),
         // в изогнутом — нормали плоскости проекции вокруг главной оси кривой.
         g.cprAngle -= dx * 0.01;
@@ -4488,7 +4719,8 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         return 0;
       }
       if (g.drag == 14) {
-        // CPR: регулировка окна (W/L) средней кнопкой мыши (СКМ).
+        if (std::abs(x - g.press.x) > 3 || std::abs(y - g.press.y) > 3) g.moved = true;
+        // CPR и панели анатомии: регулировка окна (W/L) ПКМ по анатомии или СКМ.
         const float sens = std::clamp(g.ww * 0.004f, 0.5f, 8.0f);
         g.ww = std::max(1.0f, g.ww + dx * sens);
         g.wl += dy * sens;
@@ -4502,6 +4734,46 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         g.progressive = true;
         g.dirty = true;
         InvalidateRect(window, nullptr, FALSE);
+        UpdateWindow(window);
+        return 0;
+      }
+      if (g.drag == 15) {
+        if (std::abs(x - g.press.x) > 3 || std::abs(y - g.press.y) > 3) g.moved = true;
+        g.cprPixel = std::clamp(g.cprPixel * (1.0 + dy * 0.01), 0.01, 5.0);
+        if (g.cprMode == 0) g.cprPanY = std::clamp(g.cprPanY, 0.0, cprMaxPan());
+        g.last = POINT{x, y};
+        g.progressive = true;
+        g.dirty = true;
+        InvalidateRect(window, nullptr, FALSE);
+        UpdateWindow(window);
+        return 0;
+      }
+      if (g.drag == 16) {
+        if (std::abs(x - g.press.x) > 3 || std::abs(y - g.press.y) > 3) g.moved = true;
+        const int idx = g.cprDragRef;
+        if (idx >= 0 && idx < 4) {
+          g.cprRefZoom[idx] = std::clamp(g.cprRefZoom[idx] * (1.0 - dy * 0.01), 0.5, 16.0);
+        }
+        g.last = POINT{x, y};
+        g.progressive = true;
+        g.dirty = true;
+        InvalidateRect(window, nullptr, FALSE);
+        UpdateWindow(window);
+        return 0;
+      }
+      if (g.drag == 17) {
+        if (std::abs(x - g.press.x) > 3 || std::abs(y - g.press.y) > 3) g.moved = true;
+        const int idx = g.cprDragRef;
+        if (idx >= 0 && idx < 4 && g.moved) {
+          const double mmPx = std::max(g.cprRef[idx].renderedMm, 1e-4);
+          g.cprRefPanX[idx] -= dx * mmPx;
+          g.cprRefPanY[idx] -= dy * mmPx;
+        }
+        g.last = POINT{x, y};
+        g.progressive = true;
+        g.dirty = true;
+        InvalidateRect(window, nullptr, FALSE);
+        UpdateWindow(window);
         return 0;
       }
       if (g.drag == 12) {
@@ -4649,9 +4921,11 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         showMenu(window, ux, uy);
         return 0;
       }
-      if (g.drag == 11 || g.drag == 13 || g.drag == 14) {
+      if (g.drag == 11 || g.drag == 13 || g.drag == 14 || g.drag == 15 || g.drag == 16 || g.drag == 17) {
         const int prevDrag = g.drag;
+        const int prevRef = g.cprDragRef;
         g.drag = 0;
+        g.cprDragRef = -1;
         g.progressive = false;
         ReleaseCapture();
         if (prevDrag == 11 && !g.moved) {
@@ -4665,7 +4939,18 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
             g.dirty = true;
             InvalidateRect(window, nullptr, FALSE);
           }
-        } else if (prevDrag == 14) {
+        } else if (prevDrag == 17 && !g.moved && prevRef >= 0 && prevRef < 3) {
+          V3 mm{};
+          if (cprRefScreenToMm(prevRef, ux, uy, mm)) {
+            g.cprCursorLocked = true;
+            g.cprCursorMm = mm;
+            g.cprCursorValid = true;
+            g.center = mm;
+            publishCursor();
+            g.dirty = true;
+            InvalidateRect(window, nullptr, FALSE);
+          }
+        } else if (prevDrag == 14 || prevDrag == 15 || prevDrag == 16 || prevDrag == 17) {
           g.dirty = true;
           InvalidateRect(window, nullptr, FALSE);
         }
@@ -4716,7 +5001,35 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
         const int notches = delta / 120;
         const int count = notches == 0 ? (delta > 0 ? 1 : -1) : notches;
-        if (GetKeyState(VK_CONTROL) < 0) {
+        const int refIdx = hitCprRefPanel(pt.x, pt.y);
+        if (refIdx >= 0) {
+          g.cprActiveRef = refIdx;
+          if (GetKeyState(VK_CONTROL) < 0 || g.tool == 3) {
+            const double factor = std::pow(1.2, static_cast<double>(count));
+            g.cprRefZoom[refIdx] = std::clamp(g.cprRefZoom[refIdx] * factor, 0.5, 16.0);
+          } else if (refIdx < 3) {
+            const V3 n = g.startPlane[refIdx].n;
+            const double step = std::max(0.2, std::fabs(n.x) * g.sx + std::fabs(n.y) * g.sy + std::fabs(n.z) * g.sz);
+            if (!g.cprCursorValid) cprInitCursorDefault(false);
+            V3 next = add(g.cprCursorMm, mul(n, -step * count));
+            clampCenter(next);
+            g.cprCursorMm = next;
+            g.cprCursorLocked = true;
+            g.cprCursorValid = true;
+            g.center = next;
+            publishCursor();
+          } else {
+            g.cprCursorS = std::clamp(g.cprCursorS - count * 1.5, 0.0, g.cprLengthMm);
+            V3 cPt, cTan, cN, cB;
+            cprSampleAt(g.cprCursorS, cPt, cTan, cN, cB);
+            cprSetCursorFromPoint(cPt, g.cprCursorS, 0.0, true);
+            g.cprCursorLocked = true;
+          }
+          g.dirty = true;
+          InvalidateRect(window, nullptr, FALSE);
+          return 0;
+        }
+        if (GetKeyState(VK_CONTROL) < 0 || g.tool == 3) {
           g.cprPixel = std::clamp(g.cprPixel * (count > 0 ? 0.8 : 1.25), 0.01, 5.0);
           if (g.cprMode == 0) g.cprPanY = std::clamp(g.cprPanY, 0.0, cprMaxPan());
         } else if (g.cprMode == 1) {
@@ -4793,7 +5106,12 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
       } else if (wParam == VK_F2) {
         cycleSlabMode();
       } else if (wParam == VK_ESCAPE) {
-        if (g.cprVisible) {
+        if (g.tool == 12 && g.cprVisible) {
+          g.tool = 0;
+          g.trackHasStart = false;
+          g.trackHasSegment = false;
+          g.dirty = true;
+        } else if (g.cprVisible) {
           if (g.cprCursorValid) {
             g.center = g.cprCursorMm;
             recenterIfNeeded();
@@ -4907,12 +5225,20 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         g.thickness = std::min(80.0, g.thickness + 1.0);
         g.dirty = true;
       } else if (g.cprVisible && (wParam == VK_OEM_PLUS || wParam == VK_ADD)) {
-        g.cprPixel = std::max(0.01, g.cprPixel / 1.25);
-        if (g.cprMode == 0) g.cprPanY = std::clamp(g.cprPanY, 0.0, cprMaxPan());
+        if (g.cprActiveRef >= 0 && g.cprActiveRef < 4) {
+          g.cprRefZoom[g.cprActiveRef] = std::clamp(g.cprRefZoom[g.cprActiveRef] * 1.25, 0.5, 16.0);
+        } else {
+          g.cprPixel = std::max(0.01, g.cprPixel / 1.25);
+          if (g.cprMode == 0) g.cprPanY = std::clamp(g.cprPanY, 0.0, cprMaxPan());
+        }
         g.dirty = true;
       } else if (g.cprVisible && (wParam == VK_OEM_MINUS || wParam == VK_SUBTRACT)) {
-        g.cprPixel = std::min(5.0, g.cprPixel * 1.25);
-        if (g.cprMode == 0) g.cprPanY = std::clamp(g.cprPanY, 0.0, cprMaxPan());
+        if (g.cprActiveRef >= 0 && g.cprActiveRef < 4) {
+          g.cprRefZoom[g.cprActiveRef] = std::clamp(g.cprRefZoom[g.cprActiveRef] / 1.25, 0.5, 16.0);
+        } else {
+          g.cprPixel = std::min(5.0, g.cprPixel * 1.25);
+          if (g.cprMode == 0) g.cprPanY = std::clamp(g.cprPanY, 0.0, cprMaxPan());
+        }
         g.dirty = true;
       } else if (g.cprVisible && (wParam == VK_OEM_COMMA || wParam == VK_OEM_PERIOD)) {
         g.cprAngle += (wParam == VK_OEM_PERIOD ? 5.0 : -5.0) * 3.141592653589793 / 180.0;
@@ -4922,8 +5248,9 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         g.dirty = true;
       } else if (g.cprVisible && wParam == 'F') {
         // F — вписать: выпрямленный — длину кривой на всю высоту окна,
-        // изогнутый — весь проекционный кадр.
+        // изогнутый — весь проекционный кадр (и сброс зума/панорамы панелей анатомии).
         cprFitView();
+        cprResetRefViews();
         g.dirty = true;
       } else if (!g.cprVisible && (wParam == VK_OEM_PLUS || wParam == VK_ADD)) {
         g.thickness = std::min(80.0, g.thickness + 1.0);
@@ -5124,6 +5451,11 @@ inline bool open(HWND parent) {
   g.angleStage = 0;
   g.cprPts.clear();
   g.cprPlaneSet = false;
+  g.trackHasStart = false;
+  g.trackHasSegment = false;
+  g.cprDragRef = -1;
+  g.cprActiveRef = -1;
+  cprResetRefViews();
   g.cprCurve.clear();
   g.cprCum.clear();
   g.cprFrameT.clear();
