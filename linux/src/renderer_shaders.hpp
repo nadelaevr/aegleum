@@ -186,20 +186,20 @@ vec4 transferFunction(float t, int preset) {
             a = 0.48 + 0.44 * u;
             rgb = mix(vec3(0.91, 0.62, 0.50), vec3(0.98, 0.94, 0.86), u);
         }
-    } else if (preset == 3) { // Lungs / thorax
-        if (t < 0.04) return vec4(0.0);
-        if (t < 0.32) {
-            float u = (t - 0.04) / 0.28;
-            a = 0.07 * u * u;
-            rgb = mix(vec3(0.28, 0.56, 0.88), vec3(0.48, 0.66, 0.94), u);
-        } else if (t < 0.68) {
-            float u = (t - 0.32) / 0.36;
-            a = 0.07 + 0.42 * u;
-            rgb = mix(vec3(0.88, 0.52, 0.34), vec3(0.98, 0.78, 0.52), u);
+    } else if (preset == 3) { // Airways / Lungs (band-pass)
+        if (t < 0.05 || t >= 0.92) return vec4(0.0);
+        if (t < 0.50) {
+            float u = (t - 0.05) / 0.45;
+            a = 0.12 * u * u;
+            rgb = mix(vec3(0.10, 0.58, 0.66), vec3(0.28, 0.86, 0.90), u);
+        } else if (t < 0.76) {
+            float u = (t - 0.50) / 0.26;
+            a = 0.12 + 0.10 * u;
+            rgb = mix(vec3(0.28, 0.86, 0.90), vec3(0.55, 0.98, 0.98), u);
         } else {
-            float u = (t - 0.68) / 0.32;
-            a = 0.49 + 0.36 * u;
-            rgb = mix(vec3(0.84, 0.36, 0.26), vec3(0.96, 0.90, 0.80), u);
+            float u = (t - 0.76) / 0.16;
+            a = 0.22 * (1.0 - u) * (1.0 - u);
+            rgb = mix(vec3(0.55, 0.98, 0.98), vec3(0.22, 0.72, 0.78), u);
         }
     } else if (preset == 4) { // Skin
         if (t < 0.22) return vec4(0.0);
@@ -310,6 +310,7 @@ void main() {
     vec3 fillDir = normalize(viewDir * 0.85 - lightDir * 0.45);
     vec3 halfway = normalize(lightDir + viewDir);
     float cutoffHu = lower + presetCutoffT(preset) / max(valueScale, 1e-9);
+    if (preset == 3) cutoffHu = max(cutoffHu, -920.0);
     float gradScale = max(0.12 / max(valueScale, 1e-9), 25.0);
 
     vec3 acc = vec3(0.0);
@@ -340,10 +341,7 @@ void main() {
             t = max(enter, t - (kSkip - 1.0));
             continue;
         }
-        if (preset == 3 && hu < -920.0) {
-            emptyRun = min(emptyRun + 1, 16);
-            continue;
-        }
+
         emptyRun = 0;
         vec4 tf = transferFunction(clamp((hu - lower) * valueScale, 0.0, 1.0), preset);
         float aRef = clamp(tf.a, 0.0, 0.9995);
@@ -564,26 +562,26 @@ CinMat cinematicTF(float t, int preset) {
             m.rough = 0.28;
             m.spec = 0.40;
         }
-    } else if (preset == 3) { // Thorax / Lungs
-        if (t < 0.04) return m;
-        if (t < 0.32) {
-            float u = (t - 0.04) / 0.28;
-            m.density = 0.055 * u * u;
-            m.albedo = mix(vec3(0.28, 0.54, 0.88), vec3(0.50, 0.66, 0.94), u);
-            m.rough = 0.55;
-            m.spec = 0.14;
-        } else if (t < 0.68) {
-            float u = (t - 0.32) / 0.36;
-            m.density = 0.055 + 0.46 * u;
-            m.albedo = mix(vec3(0.88, 0.50, 0.32), vec3(0.98, 0.76, 0.50), u);
-            m.rough = 0.28;
-            m.spec = 0.42;
+    } else if (preset == 3) { // Airways / Lungs (band-pass)
+        if (t < 0.05 || t >= 0.92) return m;
+        if (t < 0.50) {
+            float u = (t - 0.05) / 0.45;
+            m.density = 0.09 * u * u;
+            m.albedo = mix(vec3(0.14, 0.62, 0.70), vec3(0.32, 0.88, 0.92), u);
+            m.rough = 0.45;
+            m.spec = 0.20;
+        } else if (t < 0.76) {
+            float u = (t - 0.50) / 0.26;
+            m.density = 0.09 + 0.11 * u;
+            m.albedo = mix(vec3(0.32, 0.88, 0.92), vec3(0.58, 0.98, 0.98), u);
+            m.rough = 0.32;
+            m.spec = 0.30;
         } else {
-            float u = (t - 0.68) / 0.32;
-            m.density = 0.515 + 0.38 * u;
-            m.albedo = mix(vec3(0.82, 0.32, 0.22), vec3(0.96, 0.90, 0.80), u);
-            m.rough = 0.28;
-            m.spec = 0.36;
+            float u = (t - 0.76) / 0.16;
+            m.density = 0.20 * (1.0 - u) * (1.0 - u);
+            m.albedo = mix(vec3(0.58, 0.98, 0.98), vec3(0.22, 0.72, 0.78), u);
+            m.rough = 0.40;
+            m.spec = 0.18;
         }
     } else if (preset == 4) {
         if (t < 0.21) return m;

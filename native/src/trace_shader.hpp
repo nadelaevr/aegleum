@@ -148,21 +148,21 @@ float4 transferFunction(float t, int preset)
             rgb = lerp(float3(0.91, 0.62, 0.50), float3(0.98, 0.94, 0.86), u);
         }
     } else if (preset == 3) {
-        // Лёгкие / грудная клетка: воздух < -920 HU прозрачен, нежная сине-голубая паренхима,
-        // тёплые персиково-золотистые лёгочные сосуды и бронхи, терракота/кость грудной стенки.
-        if (t < 0.04) { return float4(0, 0, 0, 0); }
-        else if (t < 0.32) {
-            float u = (t - 0.04) / 0.28;
-            a = 0.07 * u * u;
-            rgb = lerp(float3(0.28, 0.56, 0.88), float3(0.48, 0.66, 0.94), u);
-        } else if (t < 0.68) {
-            float u = (t - 0.32) / 0.36;
-            a = 0.07 + 0.42 * u;
-            rgb = lerp(float3(0.88, 0.52, 0.34), float3(0.98, 0.78, 0.52), u);
+        // Лёгкие / Airways (band-pass как в RadiAnt, WL -538 / WW 410):
+        // воздух < -920 HU и плотная грудная стенка (t >= 0.92) полностью прозрачны.
+        if (t < 0.05 || t >= 0.92) { return float4(0, 0, 0, 0); }
+        else if (t < 0.50) {
+            float u = (t - 0.05) / 0.45;
+            a = 0.12 * u * u;
+            rgb = lerp(float3(0.10, 0.58, 0.66), float3(0.28, 0.86, 0.90), u);
+        } else if (t < 0.76) {
+            float u = (t - 0.50) / 0.26;
+            a = 0.12 + 0.10 * u;
+            rgb = lerp(float3(0.28, 0.86, 0.90), float3(0.55, 0.98, 0.98), u);
         } else {
-            float u = (t - 0.68) / 0.32;
-            a = 0.49 + 0.36 * u;
-            rgb = lerp(float3(0.84, 0.36, 0.26), float3(0.96, 0.90, 0.80), u);
+            float u = (t - 0.76) / 0.16;
+            a = 0.22 * (1.0 - u) * (1.0 - u);
+            rgb = lerp(float3(0.55, 0.98, 0.98), float3(0.22, 0.72, 0.78), u);
         }
     } else if (preset == 4) {
         // Кожа / поверхность.
@@ -336,7 +336,8 @@ void CSTrace(uint3 id : SV_DispatchThreadID)
     float3 viewDir = normalize(-dir / invSpacing);
     float3 fillDir = normalize(viewDir * 0.85 - lightDir * 0.45);
     float3 H = normalize(lightDir + viewDir);
-    const float cutoffHu = lower + presetCutoffT(presetOrMap) / max(valueScale, 1e-9);
+    float cutoffHu = lower + presetCutoffT(presetOrMap) / max(valueScale, 1e-9);
+    if (presetOrMap == 3) cutoffHu = max(cutoffHu, -920.0);
     const float gradScale = max(0.12 / max(valueScale, 1e-9), 25.0);
 
     const float kSkip = 4.0;
@@ -365,10 +366,7 @@ void CSTrace(uint3 id : SV_DispatchThreadID)
             t = max(tEnter, t - (kSkip - 1.0));
             continue;
         }
-        if (presetOrMap == 3 && hu < -920.0) {
-            emptyRun = min(emptyRun + 1, 16);
-            continue;
-        }
+
         emptyRun = 0;
         float tNorm = saturate((hu - lower) * valueScale);
         float4 tf = transferFunction(tNorm, presetOrMap);
@@ -608,27 +606,26 @@ CinMat cinematicTF(float t, int preset)
             m.spec = 0.40;
         }
     } else if (preset == 3) {
-        // Thorax / Lungs: invisible air < -920 HU, airy ice-blue parenchyma,
-        // warm peach/coral-gold pulmonary vascular tree, terracotta/warm bone chest wall.
-        if (t < 0.04) return m;
-        if (t < 0.32) {
-            float u = (t - 0.04) / 0.28;
-            m.density = 0.055 * u * u;
-            m.albedo = lerp(float3(0.28, 0.54, 0.88), float3(0.50, 0.66, 0.94), u);
-            m.rough = 0.55;
-            m.spec = 0.14;
-        } else if (t < 0.68) {
-            float u = (t - 0.32) / 0.36;
-            m.density = 0.055 + 0.46 * u;
-            m.albedo = lerp(float3(0.88, 0.50, 0.32), float3(0.98, 0.76, 0.50), u);
-            m.rough = 0.28;
-            m.spec = 0.42;
+        // Airways / Lungs (band-pass): translucent cyan airways & pulmonary vessels, transparent chest wall.
+        if (t < 0.05 || t >= 0.92) return m;
+        if (t < 0.50) {
+            float u = (t - 0.05) / 0.45;
+            m.density = 0.09 * u * u;
+            m.albedo = lerp(float3(0.14, 0.62, 0.70), float3(0.32, 0.88, 0.92), u);
+            m.rough = 0.45;
+            m.spec = 0.20;
+        } else if (t < 0.76) {
+            float u = (t - 0.50) / 0.26;
+            m.density = 0.09 + 0.11 * u;
+            m.albedo = lerp(float3(0.32, 0.88, 0.92), float3(0.58, 0.98, 0.98), u);
+            m.rough = 0.32;
+            m.spec = 0.30;
         } else {
-            float u = (t - 0.68) / 0.32;
-            m.density = 0.515 + 0.38 * u;
-            m.albedo = lerp(float3(0.82, 0.32, 0.22), float3(0.96, 0.90, 0.80), u);
-            m.rough = 0.28;
-            m.spec = 0.36;
+            float u = (t - 0.76) / 0.16;
+            m.density = 0.20 * (1.0 - u) * (1.0 - u);
+            m.albedo = lerp(float3(0.58, 0.98, 0.98), float3(0.22, 0.72, 0.78), u);
+            m.rough = 0.40;
+            m.spec = 0.18;
         }
     } else if (preset == 4) {
         // Skin / Surface

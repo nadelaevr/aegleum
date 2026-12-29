@@ -30,7 +30,7 @@ inline VrWindowDefault vrPresetDefaultWindow(int preset) {
     case 0: return {1500.0, 350.0};   // Bone: crisp cortical bone, zero table/headrest
     case 1: return {900.0, 280.0};    // Angio (CTA): scarlet vessels + ivory bone/calcifications
     case 2: return {500.0, 80.0};     // Soft tissue
-    case 3: return {1200.0, -320.0};  // Lungs / airways (lower = -920 HU, strictly above air -1000 HU)
+    case 3: return {410.0, -538.0};   // Lungs / Airways (RadiAnt-style band-pass: -743..-333 HU)
     case 5: return {900.0, 450.0};    // Brain (T1 MRI normalized W/L)
     default: return {600.0, -100.0};  // Skin / surface
   }
@@ -43,7 +43,7 @@ inline float vrPresetCutoffT(int preset) {
     case 0: return 0.44f;  // Bone
     case 1: return 0.39f;  // Angio
     case 2: return 0.30f;  // Soft tissue
-    case 3: return 0.04f;  // Lungs
+    case 3: return 0.05f;  // Lungs
     case 5: return 0.22f;  // Brain (T1 MRI)
     default: return 0.22f; // Skin
   }
@@ -122,22 +122,22 @@ inline VrRgba evalVrTransferFunction(float t, int preset, float opacityScale = 0
       rgb = mix3(0.91f, 0.62f, 0.50f, 0.98f, 0.94f, 0.86f, u);
     }
   } else if (preset == 3) {
-    // Лёгкие (Lungs / thorax: invisible air < -920 HU, airy ice-blue parenchyma,
-    // warm peach/coral-gold pulmonary vessels & bronchi, terracotta/warm bone chest wall)
-    if (t < 0.04f) {
+    // Лёгкие / Airways (band-pass как в RadiAnt, WL -538 / WW 410):
+    // воздух и плотная грудная стенка (t >= 0.92) полностью прозрачны.
+    if (t < 0.05f || t >= 0.92f) {
       return {};
-    } else if (t < 0.32f) {
-      const float u = (t - 0.04f) / 0.28f;
-      a = 0.07f * u * u;
-      rgb = mix3(0.28f, 0.56f, 0.88f, 0.48f, 0.66f, 0.94f, u);
-    } else if (t < 0.68f) {
-      const float u = (t - 0.32f) / 0.36f;
-      a = 0.07f + 0.42f * u;
-      rgb = mix3(0.88f, 0.52f, 0.34f, 0.98f, 0.78f, 0.52f, u);
+    } else if (t < 0.50f) {
+      const float u = (t - 0.05f) / 0.45f;
+      a = 0.12f * u * u;
+      rgb = mix3(0.10f, 0.58f, 0.66f, 0.28f, 0.86f, 0.90f, u);
+    } else if (t < 0.76f) {
+      const float u = (t - 0.50f) / 0.26f;
+      a = 0.12f + 0.10f * u;
+      rgb = mix3(0.28f, 0.86f, 0.90f, 0.55f, 0.98f, 0.98f, u);
     } else {
-      const float u = (t - 0.68f) / 0.32f;
-      a = 0.49f + 0.36f * u;
-      rgb = mix3(0.84f, 0.36f, 0.26f, 0.96f, 0.90f, 0.80f, u);
+      const float u = (t - 0.76f) / 0.16f;
+      a = 0.22f * (1.0f - u) * (1.0f - u);
+      rgb = mix3(0.55f, 0.98f, 0.98f, 0.22f, 0.72f, 0.78f, u);
     }
   } else if (preset == 4) {
     // Кожа (Skin / surface)
