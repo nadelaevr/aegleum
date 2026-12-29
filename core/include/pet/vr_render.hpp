@@ -43,7 +43,7 @@ inline float vrPresetCutoffT(int preset) {
     case 0: return 0.44f;  // Bone
     case 1: return 0.39f;  // Angio
     case 2: return 0.30f;  // Soft tissue
-    case 3: return 0.05f;  // Lungs
+    case 3: return 0.12f;  // Lungs
     case 5: return 0.22f;  // Brain (T1 MRI)
     default: return 0.22f; // Skin
   }
@@ -122,22 +122,22 @@ inline VrRgba evalVrTransferFunction(float t, int preset, float opacityScale = 0
       rgb = mix3(0.91f, 0.62f, 0.50f, 0.98f, 0.94f, 0.86f, u);
     }
   } else if (preset == 3) {
-    // Лёгкие / Airways (band-pass как в RadiAnt, WL -538 / WW 410):
-    // воздух и плотная грудная стенка (t >= 0.92) полностью прозрачны.
-    if (t < 0.05f || t >= 0.92f) {
+    // Лёгкие / Airways (чистый бирюзовый band-pass как в RadiAnt, WL -538 / WW 410):
+    // воздух/дымка (t < 0.12) и плотная грудная стенка (t >= 0.90) полностью прозрачны.
+    if (t < 0.12f || t >= 0.90f) {
       return {};
-    } else if (t < 0.50f) {
-      const float u = (t - 0.05f) / 0.45f;
-      a = 0.12f * u * u;
-      rgb = mix3(0.10f, 0.58f, 0.66f, 0.28f, 0.86f, 0.90f, u);
+    } else if (t < 0.52f) {
+      const float u = (t - 0.12f) / 0.40f;
+      a = 0.085f * u * u;
+      rgb = mix3(0.06f, 0.68f, 0.78f, 0.26f, 0.92f, 0.95f, u);
     } else if (t < 0.76f) {
-      const float u = (t - 0.50f) / 0.26f;
-      a = 0.12f + 0.10f * u;
-      rgb = mix3(0.28f, 0.86f, 0.90f, 0.55f, 0.98f, 0.98f, u);
+      const float u = (t - 0.52f) / 0.24f;
+      a = 0.085f + 0.105f * u;
+      rgb = mix3(0.26f, 0.92f, 0.95f, 0.52f, 1.00f, 1.00f, u);
     } else {
-      const float u = (t - 0.76f) / 0.16f;
-      a = 0.22f * (1.0f - u) * (1.0f - u);
-      rgb = mix3(0.55f, 0.98f, 0.98f, 0.22f, 0.72f, 0.78f, u);
+      const float u = (t - 0.76f) / 0.14f;
+      a = 0.19f * (1.0f - u) * (1.0f - u);
+      rgb = mix3(0.52f, 1.00f, 1.00f, 0.16f, 0.74f, 0.82f, u);
     }
   } else if (preset == 4) {
     // Кожа (Skin / surface)

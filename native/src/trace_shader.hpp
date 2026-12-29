@@ -88,7 +88,7 @@ float presetCutoffT(int preset)
     if (preset <= 0) return 0.44;
     if (preset == 1) return 0.39;
     if (preset == 2) return 0.30;
-    if (preset == 3) return 0.04;
+    if (preset == 3) return 0.12;
     if (preset == 5) return 0.22;
     return 0.22;
 }
@@ -148,21 +148,21 @@ float4 transferFunction(float t, int preset)
             rgb = lerp(float3(0.91, 0.62, 0.50), float3(0.98, 0.94, 0.86), u);
         }
     } else if (preset == 3) {
-        // Лёгкие / Airways (band-pass как в RadiAnt, WL -538 / WW 410):
-        // воздух < -920 HU и плотная грудная стенка (t >= 0.92) полностью прозрачны.
-        if (t < 0.05 || t >= 0.92) { return float4(0, 0, 0, 0); }
-        else if (t < 0.50) {
-            float u = (t - 0.05) / 0.45;
-            a = 0.12 * u * u;
-            rgb = lerp(float3(0.10, 0.58, 0.66), float3(0.28, 0.86, 0.90), u);
+        // Лёгкие / Airways (чистый бирюзовый band-pass как в RadiAnt, WL -538 / WW 410):
+        // воздух/дымка (t < 0.12) и плотная грудная стенка (t >= 0.90) полностью прозрачны.
+        if (t < 0.12 || t >= 0.90) { return float4(0, 0, 0, 0); }
+        else if (t < 0.52) {
+            float u = (t - 0.12) / 0.40;
+            a = 0.085 * u * u;
+            rgb = lerp(float3(0.06, 0.68, 0.78), float3(0.26, 0.92, 0.95), u);
         } else if (t < 0.76) {
-            float u = (t - 0.50) / 0.26;
-            a = 0.12 + 0.10 * u;
-            rgb = lerp(float3(0.28, 0.86, 0.90), float3(0.55, 0.98, 0.98), u);
+            float u = (t - 0.52) / 0.24;
+            a = 0.085 + 0.105 * u;
+            rgb = lerp(float3(0.26, 0.92, 0.95), float3(0.52, 1.00, 1.00), u);
         } else {
-            float u = (t - 0.76) / 0.16;
-            a = 0.22 * (1.0 - u) * (1.0 - u);
-            rgb = lerp(float3(0.55, 0.98, 0.98), float3(0.22, 0.72, 0.78), u);
+            float u = (t - 0.76) / 0.14;
+            a = 0.19 * (1.0 - u) * (1.0 - u);
+            rgb = lerp(float3(0.52, 1.00, 1.00), float3(0.16, 0.74, 0.82), u);
         }
     } else if (preset == 4) {
         // Кожа / поверхность.
@@ -198,21 +198,6 @@ float4 transferFunction(float t, int preset)
 
 // Outward physical-space surface gradient (accounting for anisotropic voxel spacing).
 // Negated because HU increases inward from air/tissue into vessel/bone.
-float halton(uint idx, uint base)
-{
-    float f = 1.0;
-    float r = 0.0;
-    uint i = idx + 1u;
-    [loop]
-    for (int k = 0; k < 12; ++k) {
-        if (i == 0u) break;
-        f /= (float)base;
-        r += f * (float)(i % base);
-        i /= base;
-    }
-    return r;
-}
-
 float3 outwardGradientAt(float3 index, float3 invSpacing)
 {
     const float h = 1.25;
@@ -373,18 +358,35 @@ void CSTrace(uint3 id : SV_DispatchThreadID)
         float aRef = clamp(tf.a, 0.0, 0.9995);
         float a = 1.0 - pow(1.0 - aRef, stepMm);
         if (a > 0.002) {
-            float3 g = outwardGradientAt(p, invSpacing);
-            float gLen = length(g);
-            float3 N = gLen > 1e-4 ? (g / gLen) : viewDir;
-            float surf = clamp(gLen / gradScale, 0.15, 1.0);
-            float diff = saturate(dot(N, lightDir));
-            float fill = saturate(dot(N, fillDir)) * 0.26;
-            float spec = pow(saturate(dot(N, H)), 48.0) * surf;
-            float rim = pow(1.0 - saturate(dot(N, viewDir)), 3.0) * 0.14 * surf;
-            float3 shaded = tf.rgb * (ambient + diffuse * (diff + fill) + rim) +
-                            float3(1.0, 0.98, 0.95) * (specular * spec);
-            acc += (1.0 - alpha) * a * shaded;
-            alpha += (1.0 - alpha) * a;
+            bool fovBorder = false;
+            if (presetOrMap == 3) {
+                fovBorder = (sampleAt(p + float3(1.5, 0.0, 0.0)) < -1400.0 ||
+                             sampleAt(p - float3(1.5, 0.0, 0.0)) < -1400.0 ||
+                             sampleAt(p + float3(0.0, 1.5, 0.0)) < -1400.0 ||
+                             sampleAt(p - float3(0.0, 1.5, 0.0)) < -1400.0);
+            }
+            if (!fovBorder) {
+                float3 g = outwardGradientAt(p, invSpacing);
+                float gLen = length(g);
+                float3 N = gLen > 1e-4 ? (g / gLen) : viewDir;
+                float surf = clamp(gLen / gradScale, 0.15, 1.0);
+                float diff = saturate(dot(N, lightDir));
+                float fill = saturate(dot(N, fillDir)) * 0.26;
+                float spec = pow(saturate(dot(N, H)), 48.0) * surf;
+                float rim = pow(1.0 - saturate(dot(N, viewDir)), 3.0) * 0.14 * surf;
+                float3 shaded;
+                if (presetOrMap == 3) {
+                    a *= lerp(0.32, 1.40, surf);
+                    float airwayRim = pow(1.0 - abs(dot(N, viewDir)), 1.8) * 0.42 * surf;
+                    shaded = tf.rgb * (0.62 + 0.48 * (diff + fill) + airwayRim) +
+                             float3(0.60, 0.98, 1.00) * (0.18 * spec);
+                } else {
+                    shaded = tf.rgb * (ambient + diffuse * (diff + fill) + rim) +
+                             float3(1.0, 0.98, 0.95) * (specular * spec);
+                }
+                acc += (1.0 - alpha) * a * shaded;
+                alpha += (1.0 - alpha) * a;
+            }
         }
         t += 1.0;
     }
@@ -433,6 +435,22 @@ float rand01(inout uint rng)
     rng = pcgHash(rng);
     return (float)(rng & 0x00FFFFFFu) * (1.0 / 16777216.0);
 }
+
+float halton(uint idx, uint base)
+{
+    float f = 1.0;
+    float r = 0.0;
+    uint i = idx + 1u;
+    [loop]
+    for (int k = 0; k < 12; ++k) {
+        if (i == 0u) break;
+        f /= (float)base;
+        r += f * (float)(i % base);
+        i /= base;
+    }
+    return r;
+}
+
 
 bool insideVolume(float3 index)
 {
@@ -606,25 +624,25 @@ CinMat cinematicTF(float t, int preset)
             m.spec = 0.40;
         }
     } else if (preset == 3) {
-        // Airways / Lungs (band-pass): translucent cyan airways & pulmonary vessels, transparent chest wall.
-        if (t < 0.05 || t >= 0.92) return m;
-        if (t < 0.50) {
-            float u = (t - 0.05) / 0.45;
-            m.density = 0.09 * u * u;
-            m.albedo = lerp(float3(0.14, 0.62, 0.70), float3(0.32, 0.88, 0.92), u);
-            m.rough = 0.45;
-            m.spec = 0.20;
+        // Airways / Lungs (band-pass): crisp translucent cyan airways & vessels, transparent chest wall.
+        if (t < 0.12 || t >= 0.90) return m;
+        if (t < 0.52) {
+            float u = (t - 0.12) / 0.40;
+            m.density = 0.075 * u * u;
+            m.albedo = lerp(float3(0.10, 0.68, 0.78), float3(0.28, 0.92, 0.95), u);
+            m.rough = 0.42;
+            m.spec = 0.22;
         } else if (t < 0.76) {
-            float u = (t - 0.50) / 0.26;
-            m.density = 0.09 + 0.11 * u;
-            m.albedo = lerp(float3(0.32, 0.88, 0.92), float3(0.58, 0.98, 0.98), u);
-            m.rough = 0.32;
-            m.spec = 0.30;
+            float u = (t - 0.52) / 0.24;
+            m.density = 0.075 + 0.105 * u;
+            m.albedo = lerp(float3(0.28, 0.92, 0.95), float3(0.54, 1.00, 1.00), u);
+            m.rough = 0.30;
+            m.spec = 0.32;
         } else {
-            float u = (t - 0.76) / 0.16;
-            m.density = 0.20 * (1.0 - u) * (1.0 - u);
-            m.albedo = lerp(float3(0.58, 0.98, 0.98), float3(0.22, 0.72, 0.78), u);
-            m.rough = 0.40;
+            float u = (t - 0.76) / 0.14;
+            m.density = 0.18 * (1.0 - u) * (1.0 - u);
+            m.albedo = lerp(float3(0.54, 1.00, 1.00), float3(0.18, 0.74, 0.82), u);
+            m.rough = 0.38;
             m.spec = 0.18;
         }
     } else if (preset == 4) {
@@ -802,9 +820,18 @@ void CSCinematic(uint3 id : SV_DispatchThreadID)
                 if (preset == 3 && rawVal < -920.0) continue;
                 float tNorm = saturate((rawVal - lower) * valueScale);
                 mat = cinematicTF(tNorm, preset);
-                if (mat.density > 0.0 && rand01(rng) < mat.density) {
-                    scattered = true;
-                    break;
+                if (mat.density > 0.0) {
+                    if (preset == 3 &&
+                        (sampleAt(posIdx + float3(1.5, 0.0, 0.0)) < -1400.0 ||
+                         sampleAt(posIdx - float3(1.5, 0.0, 0.0)) < -1400.0 ||
+                         sampleAt(posIdx + float3(0.0, 1.5, 0.0)) < -1400.0 ||
+                         sampleAt(posIdx - float3(0.0, 1.5, 0.0)) < -1400.0)) {
+                        continue;
+                    }
+                    if (rand01(rng) < mat.density) {
+                        scattered = true;
+                        break;
+                    }
                 }
             }
 
