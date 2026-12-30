@@ -2415,7 +2415,7 @@ struct CinematicQualityTier {
 
 const CinematicQualityTier& cinematicTier(int q) {
   static const CinematicQualityTier kTiers[3] = {
-      {96, 512, 768, 24}, {128, 768, 1024, 48}, {160, 1024, 1280, 64}};
+      {96, 512, 768, 128}, {128, 768, 1024, 512}, {160, 1024, 1280, 1024}};
   return kTiers[std::clamp(q, 0, 2)];
 }
 
@@ -2719,7 +2719,7 @@ bool dispatchCinematic(std::string& error) {
     g_vol3d.cinematicStateHash = stateHash;
   }
   const int q = std::clamp(g_vol3d.cinematicQuality, 0, 2);
-  const int batchSpp = q <= 0 ? 2 : (q == 1 ? 4 : ((g_vol3d.cinematicSpp < 16) ? 4 : 8));
+  const int batchSpp = q <= 0 ? 2 : ((g_vol3d.cinematicSpp < 16) ? 4 : 8);
   const int sppThisPass =
       g_vol3d.interacting ? 1 : std::min(batchSpp, tier.targetSpp - g_vol3d.cinematicSpp);
   if (sppThisPass <= 0) {
