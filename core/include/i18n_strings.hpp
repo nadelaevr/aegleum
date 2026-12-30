@@ -1905,6 +1905,12 @@ inline constexpr TranslationEntry kTranslations[] = {
   {"Автотрекинг артерии (КТ-АГ: клики по сосуду, Enter / 2×клик → CPR)", "Auto-track artery (CTA: click along vessel, Enter / dbl-click → CPR)"},
   {"Меню 3D MPR (ПКМ)", "3D MPR menu (RMB)"},
   {"Сбросить вид и оси", "Reset view & axes"},
-  {"CPR: автотрекинг артерии (КТ-АГ, по точкам)", "CPR: auto-track artery (CTA, multi-point)"}
+  {"CPR: автотрекинг артерии (КТ-АГ, по точкам)", "CPR: auto-track artery (CTA, multi-point)"},
+  {"Качество Cinematic", "Cinematic quality"},
+  {"Низкое", "Low"},
+  {"Среднее", "Medium"},
+  {"Высокое", "High"},
+  {"Качество Cinematic: %s", "Cinematic quality: %s"},
+  {"Качество 3D Cinematic: %s (клик — переключить: Низкое / Среднее / Высокое)", "3D Cinematic quality: %s (click to switch: Low / Medium / High)"},
 };
 }  // namespace i18n

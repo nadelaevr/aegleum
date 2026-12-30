@@ -419,6 +419,7 @@ Texture3D<float> cutMask : register(t1);
 SamplerState linearSampler : register(s0);
 RWTexture2D<float4> output : register(u0);
 RWStructuredBuffer<float4> accum : register(u1);
+Texture3D<float4> lightVolume : register(t2);
 
 static const float kPi = 3.14159265359;
 static const float kInvPi = 0.31830988618;
@@ -761,11 +762,99 @@ void CSCinematic(uint3 id : SV_DispatchThreadID)
     const float3 camRight = normalize(rightStep.xyz * spacing);
     const float3 camUp = normalize(-upStep.xyz * spacing);
 
-    // Camera-relative studio softbox rig
-    const float3 keyDir = normalize(-0.46 * camRight + 0.60 * camUp - 0.65 * camFwd);
-    const float3 rimDir = normalize( 0.76 * camRight + 0.36 * camUp + 0.54 * camFwd);
+    // Volume-fixed studio softbox rig (rig of the default view, supplied by the host),
+    // so the precomputed light volume stays valid while the camera rotates.
+    const float3 keyDir = normalize(lightParams.xyz);
+    const float3 rimDir = normalize(float3(lightParams.w, windowParams.z, windowParams.w));
     const float3 keyRad = float3(4.2, 3.85, 3.4);
     const float3 rimRad = float3(1.8, 2.15, 2.75);
+
+    // Interactive Cinematic: deterministic single-pass shaded ray march using the
+    // precomputed 3D light volume (no Monte Carlo noise, full resolution).
+    // Signalled by extraParams.y (sample offset) = -1.
+    if (sampleOffset < -0.5) {
+        float t0, t1;
+        float3 roMm = (origin.xyz + rightStep.xyz * (float)id.x + upStep.xyz * (float)id.y) * spacing;
+        float3 rdMm = camFwd;
+        if (!intersectBox(roMm, rdMm, bminMm, bmaxMm, t0, t1)) {
+            output[id.xy] = float4(0, 0, 0, 1);
+            return;
+        }
+        float stepMm = max(origin.w, 0.05);
+        float tStart = max(t0, 0.0);
+        int maxSteps = clamp((int)dims.w, 1, 2048);
+        float3 wo = -rdMm;
+        float3 acc = float3(0, 0, 0);
+        float alpha = 0.0;
+        [loop]
+        for (int i = 0; i < maxSteps; ++i) {
+            float t = tStart + ((float)i + 0.5) * stepMm;
+            if (t >= t1) break;
+            float3 posMm = roMm + rdMm * t;
+            float3 posIdx = posMm * invSpacing;
+            if (!insideVolume(posIdx) || isCutOut(posIdx, cutOn)) continue;
+            float rawVal = sampleAt(posIdx);
+            if (preset == 3 && rawVal < -920.0) continue;
+            float tNorm = saturate((rawVal - lower) * valueScale);
+            CinMat mat = cinematicTF(tNorm, preset);
+            if (mat.density <= 0.0) continue;
+            if (preset == 3 &&
+                (sampleAt(posIdx + float3(1.5, 0.0, 0.0)) < -1400.0 ||
+                 sampleAt(posIdx - float3(1.5, 0.0, 0.0)) < -1400.0 ||
+                 sampleAt(posIdx + float3(0.0, 1.5, 0.0)) < -1400.0 ||
+                 sampleAt(posIdx - float3(0.0, 1.5, 0.0)) < -1400.0)) {
+                continue;
+            }
+            float a = 1.0 - exp(-sigmaMax * mat.density * stepMm);
+            if (a < 0.002) continue;
+
+            float3 g = outwardGradientAt(posIdx, invSpacing);
+            float gLen = length(g);
+            float surfBlend = smoothstep(0.06, 0.32, gLen * valueScale * voxelMm);
+            float3 N = gLen > 1e-5 ? (g / gLen) : wo;
+            if (dot(N, wo) < 0.0) N = -N;
+
+            float4 lv = lightVolume.SampleLevel(linearSampler, (posIdx + 0.5) / dims.xyz, 0);
+            float keyT = lv.r;
+            float fillT = lv.g;
+            float ao = lv.b;
+            float sss = lv.a;
+
+            float ndlKey = saturate(dot(N, keyDir));
+            float ndlFill = saturate(dot(N, rimDir));
+            float3 Hk = normalize(wo + keyDir);
+            float3 Hf = normalize(wo + rimDir);
+            float shininess = lerp(12.0, 96.0, 1.0 - mat.rough);
+            float specNorm = (shininess + 2.0) / (8.0 * kPi);
+            float specKey = specNorm * pow(saturate(dot(N, Hk)), shininess) * ndlKey;
+            float specFill = specNorm * pow(saturate(dot(N, Hf)), shininess) * ndlFill;
+
+            // Surface response (same BRDF terms as the static NEE pass).
+            float3 surfDiff = mat.albedo * kInvPi * (keyRad * ndlKey * keyT + rimRad * ndlFill * fillT);
+            float3 surfSpec = float3(1.0, 0.98, 0.95) * mat.spec * (keyRad * specKey * keyT + rimRad * specFill * fillT);
+            // Volume response (HG phase toward the lights).
+            float3 volDiff = mat.albedo * (keyRad * hgPhase(dot(rdMm, keyDir), 0.35) * keyT +
+                                           rimRad * hgPhase(dot(rdMm, rimDir), 0.35) * fillT);
+            float3 direct = lerp(volDiff, surfDiff + surfSpec, surfBlend);
+
+            // Ambient / multiple scattering: sky-like fill from above, crevice AO, warm subsurface.
+            float hemi = 0.5 + 0.5 * dot(N, rimDir);
+            float3 ambient = mat.albedo * ao * (0.30 + 0.22 * hemi) * float3(0.86, 0.88, 0.94);
+            float3 scatter = mat.albedo * float3(1.0, 0.78, 0.62) * (0.55 * sss * (0.35 + 0.65 * (1.0 - keyT)) * ao);
+            float rim = pow(1.0 - saturate(dot(N, wo)), 3.0) * 0.16 * surfBlend;
+            float3 rimCol = rimRad * rim * lerp(0.35, 1.0, fillT);
+
+            float3 shaded = direct + ambient + scatter + rimCol;
+            acc += (1.0 - alpha) * a * shaded;
+            alpha += (1.0 - alpha) * a;
+            if (alpha > 0.985) break;
+        }
+        float3 hdrI = min(acc, float3(12.0, 12.0, 12.0)) * 1.25;
+        float3 mappedI = acesToneMap(hdrI);
+        float3 srgbI = pow(max(mappedI, 0.0), 1.0 / 2.2);
+        output[id.xy] = float4(srgbI, 1.0);
+        return;
+    }
 
     uint accIdx = id.y * outW + id.x;
     float4 acc = (sampleOffset < 0.5) ? float4(0, 0, 0, 0) : accum[accIdx];
@@ -915,6 +1004,360 @@ void CSCinematic(uint3 id : SV_DispatchThreadID)
     float3 mapped = acesToneMap(hdr);
     float3 srgb = pow(max(mapped, 0.0), 1.0 / 2.2);
     output[id.xy] = float4(srgb, 1.0);
+}
+)";
+
+
+// ---------------------------------------------------------------------------
+// Precomputed 3D light / shadow / AO volume for Cinematic Rendering.
+//
+// The studio rig of the static path tracer is camera-relative. To keep the light
+// cache valid while the camera rotates, both the cache and the static pass use
+// the rig frozen at the default view (yaw 25 / pitch 15), expressed in volume
+// axes and passed by the host:
+//   key dir  = lightParams.xyz
+//   fill dir = (lightParams.w, windowParams.z, windowParams.w)
+//
+// lightVolume layout (RGBA8):
+//   R — key-light soft volumetric transmittance
+//   G — fill/rim-light transmittance
+//   B — local 3D ambient occlusion (crevices)
+//   A — blurred local density (subsurface / forward scatter)
+//
+// Host packing for CSLightVolume: extraParams.w = quality tier (0..2),
+// dims.w = light volume resolution N.
+constexpr const char* kLightVolumeShaderSource = R"(
+cbuffer TraceParams : register(b0)
+{
+    float4 dims;
+    float4 origin;
+    float4 rightStep;
+    float4 upStep;
+    float4 forwardStep;
+    float4 windowParams;
+    float4 lightParams;
+    float4 outputParams;
+    float4 extraParams;
+    float4 clipMin;
+    float4 clipMax;
+};
+
+Texture3D<float> volume : register(t0);
+Texture3D<float> cutMask : register(t1);
+SamplerState linearSampler : register(s0);
+RWTexture3D<float4> lightVolume : register(u0);
+
+bool insideVolume(float3 index)
+{
+    return index.x >= -0.5 && index.y >= -0.5 && index.z >= -0.5 &&
+           index.x <= dims.x - 0.5 && index.y <= dims.y - 0.5 && index.z <= dims.z - 0.5;
+}
+
+float sampleAt(float3 index)
+{
+    float3 uv = (index + 0.5) / dims.xyz;
+    return volume.SampleLevel(linearSampler, uv, 0);
+}
+
+bool isCutOut(float3 index, bool cutOn)
+{
+    if (!cutOn) return false;
+    float3 uv = (index + 0.5) / dims.xyz;
+    return cutMask.SampleLevel(linearSampler, uv, 0) < 0.5;
+}
+
+bool intersectBox(float3 ro, float3 rd, float3 bmin, float3 bmax, out float t0, out float t1)
+{
+    float3 inv = float3(abs(rd.x) > 1e-8 ? 1.0 / rd.x : 1e8,
+                        abs(rd.y) > 1e-8 ? 1.0 / rd.y : 1e8,
+                        abs(rd.z) > 1e-8 ? 1.0 / rd.z : 1e8);
+    float3 tmin = (bmin - ro) * inv;
+    float3 tmax = (bmax - ro) * inv;
+    float3 tsmall = min(tmin, tmax);
+    float3 tbig = max(tmin, tmax);
+    t0 = max(max(tsmall.x, tsmall.y), tsmall.z);
+    t1 = min(min(tbig.x, tbig.y), tbig.z);
+    return t1 >= max(t0, 0.0);
+}
+
+struct CinMat {
+    float3 albedo;
+    float density;
+    float rough;
+    float spec;
+};
+
+CinMat cinematicTF(float t, int preset)
+{
+    CinMat m;
+    m.albedo = float3(0, 0, 0);
+    m.density = 0.0;
+    m.rough = 0.45;
+    m.spec = 0.25;
+    t = saturate(t);
+
+    if (preset <= 0) {
+        // Bone (ivory cortical bone + subtle warm deep tissue)
+        if (t < 0.42) return m;
+        if (t < 0.56) {
+            float u = (t - 0.42) / 0.14;
+            m.density = 0.55 * u * u;
+            m.albedo = lerp(float3(0.76, 0.62, 0.46), float3(0.92, 0.86, 0.74), u);
+            m.rough = 0.34;
+            m.spec = 0.35;
+        } else {
+            float u = (t - 0.56) / 0.44;
+            m.density = 0.55 + 0.45 * u;
+            m.albedo = lerp(float3(0.92, 0.86, 0.74), float3(0.98, 0.96, 0.91), u);
+            m.rough = 0.24;
+            m.spec = 0.45;
+        }
+    } else if (preset == 1) {
+        // Angio / CTA: zero headrest (< +127 HU), faint translucent deep crimson tissue,
+        // high-contrast glossy luminous arteries, clean matte-ivory cortical bone.
+        if (t < 0.33) return m;
+        if (t < 0.44) {
+            float u = (t - 0.33) / 0.11;
+            m.density = 0.08 * u * u;
+            m.albedo = lerp(float3(0.58, 0.11, 0.09), float3(0.86, 0.24, 0.16), u);
+            m.rough = 0.34;
+            m.spec = 0.35;
+        } else if (t < 0.68) {
+            float u = (t - 0.44) / 0.24;
+            m.density = 0.08 + 0.78 * u;
+            m.albedo = lerp(float3(0.96, 0.24, 0.16), float3(1.00, 0.82, 0.68), u);
+            m.rough = 0.16;
+            m.spec = 0.68;
+        } else {
+            float u = (t - 0.68) / 0.32;
+            m.density = 0.86 + 0.14 * u;
+            m.albedo = lerp(float3(0.94, 0.89, 0.80), float3(0.98, 0.96, 0.91), u);
+            m.rough = 0.34;
+            m.spec = 0.28;
+        }
+    } else if (preset == 2) {
+        // Soft Tissue / Organs
+        if (t < 0.26) return m;
+        if (t < 0.54) {
+            float u = (t - 0.26) / 0.28;
+            m.density = 0.42 * u * u;
+            m.albedo = lerp(float3(0.66, 0.24, 0.20), float3(0.88, 0.56, 0.45), u);
+            m.rough = 0.38;
+            m.spec = 0.30;
+        } else {
+            float u = (t - 0.54) / 0.46;
+            m.density = 0.42 + 0.52 * u;
+            m.albedo = lerp(float3(0.88, 0.56, 0.45), float3(0.97, 0.92, 0.84), u);
+            m.rough = 0.28;
+            m.spec = 0.40;
+        }
+    } else if (preset == 3) {
+        // Airways / Lungs (band-pass): crisp translucent cyan airways & vessels, transparent chest wall.
+        if (t < 0.12 || t >= 0.90) return m;
+        if (t < 0.52) {
+            float u = (t - 0.12) / 0.40;
+            m.density = 0.075 * u * u;
+            m.albedo = lerp(float3(0.10, 0.68, 0.78), float3(0.28, 0.92, 0.95), u);
+            m.rough = 0.42;
+            m.spec = 0.22;
+        } else if (t < 0.76) {
+            float u = (t - 0.52) / 0.24;
+            m.density = 0.075 + 0.105 * u;
+            m.albedo = lerp(float3(0.28, 0.92, 0.95), float3(0.54, 1.00, 1.00), u);
+            m.rough = 0.30;
+            m.spec = 0.32;
+        } else {
+            float u = (t - 0.76) / 0.14;
+            m.density = 0.18 * (1.0 - u) * (1.0 - u);
+            m.albedo = lerp(float3(0.54, 1.00, 1.00), float3(0.18, 0.74, 0.82), u);
+            m.rough = 0.38;
+            m.spec = 0.18;
+        }
+    } else if (preset == 4) {
+        // Skin / Surface
+        if (t < 0.21) return m;
+        if (t < 0.46) {
+            float u = (t - 0.21) / 0.25;
+            m.density = 0.58 * u * u;
+            m.albedo = lerp(float3(0.78, 0.52, 0.40), float3(0.93, 0.75, 0.63), u);
+            m.rough = 0.40;
+            m.spec = 0.24;
+        } else {
+            float u = (t - 0.46) / 0.54;
+            m.density = 0.58 + 0.38 * u;
+            m.albedo = lerp(float3(0.93, 0.75, 0.63), float3(0.98, 0.91, 0.83), u);
+            m.rough = 0.35;
+            m.spec = 0.28;
+        }
+    } else {
+        // Brain (3D T1 MRI after skull-strip: crisp sulci/gyri, warm pinkish-beige cortex, pale cream WM)
+        if (t < 0.22) return m;
+        if (t < 0.50) {
+            float u = (t - 0.22) / 0.28;
+            m.density = 0.78 * u * u;
+            m.albedo = lerp(float3(0.80, 0.58, 0.52), float3(0.90, 0.74, 0.67), u);
+            m.rough = 0.32;
+            m.spec = 0.32;
+        } else if (t < 0.85) {
+            float u = (t - 0.50) / 0.35;
+            m.density = 0.78 + 0.18 * u;
+            m.albedo = lerp(float3(0.90, 0.74, 0.67), float3(0.97, 0.92, 0.87), u);
+            m.rough = 0.28;
+            m.spec = 0.36;
+        } else {
+            float u = (t - 0.85) / 0.15;
+            m.density = 0.96 + 0.04 * u;
+            m.albedo = lerp(float3(0.97, 0.92, 0.87), float3(0.99, 0.96, 0.92), u);
+            m.rough = 0.30;
+            m.spec = 0.32;
+        }
+    }
+    return m;
+}
+
+// Extinction density at a volume index: same TF + W/L + clip box + cut mask +
+// lungs FOV-border rejection as CSCinematic.
+float lvDensityAt(float3 pIdx, float lower, float valueScale, int preset, bool clipOn, bool cutOn,
+                  float3 cminIdx, float3 cmaxIdx)
+{
+    if (!insideVolume(pIdx)) return 0.0;
+    if (clipOn && (pIdx.x < cminIdx.x || pIdx.y < cminIdx.y || pIdx.z < cminIdx.z ||
+                   pIdx.x > cmaxIdx.x || pIdx.y > cmaxIdx.y || pIdx.z > cmaxIdx.z)) return 0.0;
+    if (isCutOut(pIdx, cutOn)) return 0.0;
+    float rawVal = sampleAt(pIdx);
+    if (preset == 3) {
+        if (rawVal < -920.0) return 0.0;
+        if (sampleAt(pIdx + float3(1.5, 0.0, 0.0)) < -1400.0 ||
+            sampleAt(pIdx - float3(1.5, 0.0, 0.0)) < -1400.0 ||
+            sampleAt(pIdx + float3(0.0, 1.5, 0.0)) < -1400.0 ||
+            sampleAt(pIdx - float3(0.0, 1.5, 0.0)) < -1400.0) return 0.0;
+    }
+    float tNorm = saturate((rawVal - lower) * valueScale);
+    return cinematicTF(tNorm, preset).density;
+}
+
+// Deterministic Beer-Lambert transmittance toward a studio light.
+float lvTransmittance(float3 posMm, float3 dirMm, float3 bminMm, float3 bmaxMm, float3 invSpacing,
+                      float sigmaMax, float lower, float valueScale, int preset, bool clipOn,
+                      bool cutOn, float3 cminIdx, float3 cmaxIdx, int steps, float voxelMm)
+{
+    float3 ro = posMm + dirMm * (0.6 * voxelMm);
+    float t0, t1;
+    if (!intersectBox(ro, dirMm, bminMm, bmaxMm, t0, t1)) return 1.0;
+    float ta = max(t0, 0.0);
+    float len = t1 - ta;
+    if (len <= 0.0) return 1.0;
+    float ds = len / (float)steps;
+    float tau = 0.0;
+    [loop]
+    for (int i = 0; i < steps; ++i) {
+        float3 pIdx = (ro + dirMm * (ta + ((float)i + 0.5) * ds)) * invSpacing;
+        tau += lvDensityAt(pIdx, lower, valueScale, preset, clipOn, cutOn, cminIdx, cmaxIdx) * ds;
+    }
+    return exp(-sigmaMax * tau);
+}
+
+[numthreads(4, 4, 4)]
+void CSLightVolume(uint3 id : SV_DispatchThreadID)
+{
+    int n = (int)(dims.w + 0.5);
+    if ((int)id.x >= n || (int)id.y >= n || (int)id.z >= n) return;
+
+    const float lower = forwardStep.w;
+    const float valueScale = windowParams.x;
+    const float opacityScale = clamp(windowParams.y, 0.15, 2.0);
+    const int preset = (int)(extraParams.x + 0.5);
+    const int quality = clamp((int)(extraParams.w + 0.5), 0, 2);
+    const int flags = (int)(clipMin.w + 0.5);
+    const bool clipOn = (flags & 1) != 0;
+    const bool cutOn = (flags & 2) != 0;
+
+    const float3 invSpacing = float3(
+        rightStep.w > 1e-4 ? rightStep.w : 1.0,
+        upStep.w > 1e-4 ? upStep.w : 1.0,
+        clipMax.w > 1e-4 ? clipMax.w : 1.0);
+    const float3 spacing = 1.0 / invSpacing;
+    const float voxelMm = max(min(spacing.x, min(spacing.y, spacing.z)), 0.25);
+    const float volDiagMm = max(length(dims.xyz * spacing), 1.0);
+    const float sigmaMax = min(0.65 / voxelMm, 210.0 / volDiagMm) * opacityScale;
+
+    float3 cminIdx = float3(-0.5, -0.5, -0.5);
+    float3 cmaxIdx = dims.xyz - 0.5;
+    if (clipOn) {
+        cminIdx = max(cminIdx, clipMin.xyz * dims.xyz - 0.5);
+        cmaxIdx = min(cmaxIdx, clipMax.xyz * dims.xyz - 0.5);
+    }
+    const float3 bminMm = cminIdx * spacing;
+    const float3 bmaxMm = cmaxIdx * spacing;
+
+    const float3 keyDir = normalize(lightParams.xyz);
+    const float3 fillDir = normalize(float3(lightParams.w, windowParams.z, windowParams.w));
+
+    float3 uvw = ((float3)id + 0.5) / (float)n;
+    float3 pIdx = uvw * dims.xyz - 0.5;
+    float3 pMm = pIdx * spacing;
+
+    float dens = lvDensityAt(pIdx, lower, valueScale, preset, clipOn, cutOn, cminIdx, cmaxIdx);
+
+    // Neighbourhood: blurred density (A) and a cheap occupancy test.
+    const float aoR1 = max(2.0 * voxelMm, 0.012 * volDiagMm);
+    const float aoR2 = max(5.0 * voxelMm, 0.035 * volDiagMm);
+    const float3 ax[6] = {float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0),
+                          float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1)};
+    float nearSum = dens;
+    float nearMax = dens;
+    [unroll]
+    for (int k = 0; k < 6; ++k) {
+        float d = lvDensityAt((pMm + ax[k] * aoR1) * invSpacing, lower, valueScale, preset,
+                              clipOn, cutOn, cminIdx, cmaxIdx);
+        nearSum += d;
+        nearMax = max(nearMax, d);
+    }
+    float blurred = nearSum / 7.0;
+
+    // Empty space far from any tissue: fully lit, no occlusion (fast path).
+    if (nearMax < 0.004) {
+        lightVolume[id] = float4(1.0, 1.0, 1.0, 0.0);
+        return;
+    }
+
+    int keySteps = quality <= 0 ? 12 : (quality == 1 ? 16 : 20);
+    int fillSteps = quality <= 0 ? 8 : (quality == 1 ? 11 : 14);
+    float keyT = lvTransmittance(pMm, keyDir, bminMm, bmaxMm, invSpacing, sigmaMax, lower,
+                                 valueScale, preset, clipOn, cutOn, cminIdx, cmaxIdx, keySteps,
+                                 voxelMm);
+    float fillT = lvTransmittance(pMm, fillDir, bminMm, bmaxMm, invSpacing, sigmaMax, lower,
+                                  valueScale, preset, clipOn, cutOn, cminIdx, cmaxIdx, fillSteps,
+                                  voxelMm);
+
+    // Local 3D ambient occlusion: 6 axis directions at 2 radii (+4 diagonals on High).
+    float occ = 0.0;
+    float wSum = 0.0;
+    [unroll]
+    for (int a = 0; a < 6; ++a) {
+        float d1 = lvDensityAt((pMm + ax[a] * aoR1) * invSpacing, lower, valueScale, preset,
+                               clipOn, cutOn, cminIdx, cmaxIdx);
+        float d2 = lvDensityAt((pMm + ax[a] * aoR2) * invSpacing, lower, valueScale, preset,
+                               clipOn, cutOn, cminIdx, cmaxIdx);
+        occ += 0.6 * d1 + 0.4 * d2;
+        wSum += 1.0;
+    }
+    if (quality >= 2) {
+        const float3 dg[4] = {float3(0.577, 0.577, 0.577), float3(-0.577, 0.577, 0.577),
+                              float3(0.577, -0.577, 0.577), float3(0.577, 0.577, -0.577)};
+        [unroll]
+        for (int b = 0; b < 4; ++b) {
+            float d = lvDensityAt((pMm + dg[b] * aoR2) * invSpacing, lower, valueScale, preset,
+                                  clipOn, cutOn, cminIdx, cmaxIdx);
+            occ += 0.5 * d;
+            wSum += 0.5;
+        }
+    }
+    float ao = saturate(1.0 - 1.15 * occ / max(wSum, 1e-3));
+    // Deep inside tissue the neighbourhood is dense: keep a floor so cavities stay readable.
+    ao = lerp(0.25, 1.0, ao);
+
+    lightVolume[id] = float4(keyT, fillT, ao, saturate(blurred));
 }
 )";
 

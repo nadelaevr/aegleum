@@ -781,6 +781,11 @@ struct AppState
   ID3D11UnorderedAccessView* traceUav = nullptr;
   ID3D11Buffer* cinematicAccumBuffer = nullptr;
   ID3D11UnorderedAccessView* cinematicAccumUav = nullptr;
+  ID3D11ComputeShader* lightVolumeShader = nullptr;
+  ID3D11Texture3D* lightVolumeTexture = nullptr;
+  ID3D11ShaderResourceView* lightVolumeView = nullptr;
+  ID3D11UnorderedAccessView* lightVolumeUav = nullptr;
+  int lightVolumeSize = 0;
 #endif
   int traceWidth = 0;
   int traceHeight = 0;
@@ -1017,6 +1022,11 @@ void releaseAll() {
   release(g_state.traceView);
   release(g_state.traceTexture);
   release(g_state.traceParams);
+  release(g_state.lightVolumeUav);
+  release(g_state.lightVolumeView);
+  release(g_state.lightVolumeTexture);
+  release(g_state.lightVolumeShader);
+  g_state.lightVolumeSize = 0;
   release(g_state.cinematicDenoiseShader);
   release(g_state.cinematicShader);
   release(g_state.traceShader);
@@ -1300,6 +1310,20 @@ bool compileShaders() {
   if (denBlob) denBlob->Release();
   if (FAILED(hr)) g_state.cinematicDenoiseShader = nullptr;
   if (denErrors) denErrors->Release();
+
+  // Precomputed 3D light / shadow / AO volume for interactive Cinematic Rendering.
+  ID3DBlob* lvBlob = nullptr;
+  ID3DBlob* lvErrors = nullptr;
+  hr = compile(pet_shader::kLightVolumeShaderSource,
+               std::strlen(pet_shader::kLightVolumeShaderSource), "light_volume.hlsl", nullptr,
+               nullptr, "CSLightVolume", "cs_5_0", 0, 0, &lvBlob, &lvErrors);
+  if (SUCCEEDED(hr)) {
+    hr = g_state.device->CreateComputeShader(lvBlob->GetBufferPointer(), lvBlob->GetBufferSize(),
+                                             nullptr, &g_state.lightVolumeShader);
+  }
+  if (lvBlob) lvBlob->Release();
+  if (FAILED(hr)) g_state.lightVolumeShader = nullptr;
+  if (lvErrors) lvErrors->Release();
 
   if (!g_state.traceParams) {
     D3D11_BUFFER_DESC traceDesc{};
@@ -2106,6 +2130,12 @@ struct Vol3dPanel {
   int cinematicSpp = 0;
   std::uint64_t cinematicStateHash = 0;
   std::uint32_t cinematicFrameSeed = 0;
+  int cinematicQuality = 1;  // 0 Low, 1 Medium (default), 2 High
+  bool cinematicQualityLoaded = false;
+  std::uint64_t lightVolumeHash = 0;
+  bool lightVolumeValid = false;
+  double lightVolumeMs = 0.0;
+  RECT qualityRect{};
   int mipMap = 1;          // colour map for regular MIP
   int petPreset = 0;       // 0 стандарт (p99.5), 1 контраст (p98), 2 мягкий (p99.9)
   bool autoSpin = false;
@@ -2254,6 +2284,7 @@ void openVol3dWorkspace();
 void closeVol3dWorkspace();
 void drawVol3dPanel(HDC dc, int width, int height);
 bool handleVol3dPanelClick(int x, int y);
+void showCinematicQualityMenu();
 bool vol3dPanelHit(int x, int y);
 int vol3dChromeHitId(int x, int y);
 void vol3dApplySmartDefaults();
@@ -2374,6 +2405,233 @@ bool dispatchTrace(int mode, std::string& error) {
   return true;
 }
 
+// --- Cinematic quality tiers + precomputed 3D light volume ------------------
+struct CinematicQualityTier {
+  int lightN;         // light volume resolution N^3
+  int interactiveDim; // max render dimension while rotating
+  int staticDim;      // max render dimension for the static path tracer
+  int targetSpp;      // static accumulation target
+};
+
+const CinematicQualityTier& cinematicTier(int q) {
+  static const CinematicQualityTier kTiers[3] = {
+      {96, 512, 768, 24}, {128, 768, 1024, 48}, {160, 1024, 1280, 64}};
+  return kTiers[std::clamp(q, 0, 2)];
+}
+
+const wchar_t* cinematicQualityName(int q) {
+  return q <= 0 ? L"Низкое" : (q == 1 ? L"Среднее" : L"Высокое");
+}
+
+std::filesystem::path cinematicSettingsDir() {
+#ifdef _WIN32
+  wchar_t buf[32768] = {0};
+  DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, 32768);
+  if (len == 0 || len >= 32768) len = GetEnvironmentVariableW(L"APPDATA", buf, 32768);
+  if (len > 0 && len < 32768) return std::filesystem::path(buf) / L"pet-viewer";
+  return std::filesystem::current_path();
+#else
+  return std::filesystem::path(g_get_user_config_dir()) / "pet-viewer";
+#endif
+}
+
+std::filesystem::path cinematicQualityFile() {
+  return cinematicSettingsDir() / "cinematic-quality.txt";
+}
+
+void loadCinematicQuality() {
+  if (g_vol3d.cinematicQualityLoaded) return;
+  g_vol3d.cinematicQualityLoaded = true;
+  std::ifstream in(cinematicQualityFile());
+  int q = 1;
+  if (in && (in >> q)) g_vol3d.cinematicQuality = std::clamp(q, 0, 2);
+}
+
+void setCinematicQuality(int q) {
+  loadCinematicQuality();
+  q = std::clamp(q, 0, 2);
+  g_vol3d.cinematicQuality = q;
+  g_vol3d.cinematicSpp = 0;
+  g_vol3d.cinematicStateHash = 0;
+  g_vol3d.lightVolumeValid = false;
+  std::error_code ec;
+  std::filesystem::create_directories(cinematicSettingsDir(), ec);
+  std::ofstream out(cinematicQualityFile(), std::ios::trunc);
+  if (out) out << q << "\n";
+  g_vol3d.status = std::wstring(L"Качество Cinematic: ") + cinematicQualityName(q);
+  g_state.sliceDirty = true;
+  if (g_state.window) InvalidateRect(g_state.window, nullptr, FALSE);
+}
+
+// Studio rig of the static Cinematic pass frozen at the default view
+// (yaw 25, pitch 15), in volume mm axes. Volume-fixed, so rotating the camera
+// never invalidates the light volume and interactive/static lighting match.
+void cinematicStudioRig(float key[3], float fill[3]) {
+  const pet::DicomSeries& series = g_state.series;
+  constexpr double kPi = 3.14159265358979323846;
+  const double yaw = 25.0 * kPi / 180.0;
+  const double pitch = 15.0 * kPi / 180.0;
+  pet_shader::Vec3 fwdP = pet_shader::normalise(
+      {std::cos(pitch) * std::sin(yaw), std::cos(pitch) * std::cos(yaw), std::sin(pitch)});
+  pet_shader::Vec3 rightP = pet_shader::normalise(pet_shader::cross(fwdP, {0.0, 0.0, 1.0}));
+  if (pet_shader::length(rightP) < 0.5) {
+    rightP = pet_shader::normalise(pet_shader::cross(fwdP, {1.0, 0.0, 0.0}));
+  }
+  const pet_shader::Vec3 upP = pet_shader::normalise(pet_shader::cross(rightP, fwdP));
+  const pet_shader::Vec3 rowDir{series.rowDirection[0], series.rowDirection[1], series.rowDirection[2]};
+  const pet_shader::Vec3 colDir{series.columnDirection[0], series.columnDirection[1],
+                                series.columnDirection[2]};
+  const pet_shader::Vec3 nrmDir{series.normalDirection[0], series.normalDirection[1],
+                                series.normalDirection[2]};
+  auto toVol = [&](const pet_shader::Vec3& v) {
+    return pet_shader::Vec3{pet_shader::dot(v, rowDir), pet_shader::dot(v, colDir),
+                            pet_shader::dot(v, nrmDir)};
+  };
+  const pet_shader::Vec3 fwd = toVol(fwdP);
+  const pet_shader::Vec3 right = toVol(rightP);
+  const pet_shader::Vec3 up = toVol(upP);
+  const pet_shader::Vec3 keyV = pet_shader::normalise(pet_shader::add(
+      pet_shader::add(pet_shader::scale(right, -0.46), pet_shader::scale(up, 0.60)),
+      pet_shader::scale(fwd, -0.65)));
+  const pet_shader::Vec3 fillV = pet_shader::normalise(pet_shader::add(
+      pet_shader::add(pet_shader::scale(right, 0.76), pet_shader::scale(up, 0.36)),
+      pet_shader::scale(fwd, 0.54)));
+  key[0] = static_cast<float>(keyV.x);
+  key[1] = static_cast<float>(keyV.y);
+  key[2] = static_cast<float>(keyV.z);
+  fill[0] = static_cast<float>(fillV.x);
+  fill[1] = static_cast<float>(fillV.y);
+  fill[2] = static_cast<float>(fillV.z);
+}
+
+void applyCinematicRig(pet_shader::TraceParams& params) {
+  float key[3], fill[3];
+  cinematicStudioRig(key, fill);
+  params.light[0] = key[0];
+  params.light[1] = key[1];
+  params.light[2] = key[2];
+  params.light[3] = fill[0];
+  params.window[2] = fill[1];
+  params.window[3] = fill[2];
+}
+
+std::uint64_t computeLightVolumeHash() {
+  std::uint64_t h = 14695981039346656037ULL;
+  auto mixU64 = [&](std::uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ULL;
+  };
+  auto mixF32 = [&](float v) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    mixU64(bits);
+  };
+  mixU64(static_cast<std::uint64_t>(g_state.volumeWidth));
+  mixU64(static_cast<std::uint64_t>(g_state.volumeHeight));
+  mixU64(static_cast<std::uint64_t>(g_state.volumeDepth));
+  mixU64(static_cast<std::uint64_t>(g_state.sliceCount));
+  mixU64(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(g_state.volumeVoxels.data())));
+  mixU64(static_cast<std::uint64_t>(g_state.volumeVoxels.size()));
+  for (char c : g_state.series.seriesInstanceUid) mixU64(static_cast<unsigned char>(c));
+  mixF32(static_cast<float>(g_state.series.columnSpacing));
+  mixF32(static_cast<float>(g_state.series.pixelSpacing));
+  mixF32(static_cast<float>(sliceSpacingMm()));
+  mixU64(static_cast<std::uint64_t>(g_vol3d.vrPreset));
+  mixU64(g_vol3d.clipEnabled ? 1ULL : 0ULL);
+  mixU64(g_vol3d.cutMask.active() ? (1ULL + g_vol3d.cutMask.revision) : 0ULL);
+  mixU64(static_cast<std::uint64_t>(g_vol3d.cinematicQuality));
+  mixF32(g_state.windowWidth);
+  mixF32(g_state.windowLevel);
+  mixF32(static_cast<float>(g_state.vrOpacity));
+  for (int i = 0; i < 3; ++i) {
+    mixF32(g_vol3d.clipMin[i]);
+    mixF32(g_vol3d.clipMax[i]);
+  }
+  return h;
+}
+
+bool ensureLightVolumeTexture(int n) {
+#ifdef _WIN32
+  if (g_state.lightVolumeView && g_state.lightVolumeUav && g_state.lightVolumeSize == n) return true;
+  releaseCom(g_state.lightVolumeUav);
+  releaseCom(g_state.lightVolumeView);
+  releaseCom(g_state.lightVolumeTexture);
+  g_state.lightVolumeSize = 0;
+  D3D11_TEXTURE3D_DESC desc{};
+  desc.Width = static_cast<UINT>(n);
+  desc.Height = static_cast<UINT>(n);
+  desc.Depth = static_cast<UINT>(n);
+  desc.MipLevels = 1;
+  desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  desc.Usage = D3D11_USAGE_DEFAULT;
+  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+  if (FAILED(g_state.device->CreateTexture3D(&desc, nullptr, &g_state.lightVolumeTexture))) return false;
+  if (FAILED(g_state.device->CreateShaderResourceView(g_state.lightVolumeTexture, nullptr,
+                                                     &g_state.lightVolumeView))) return false;
+  if (FAILED(g_state.device->CreateUnorderedAccessView(g_state.lightVolumeTexture, nullptr,
+                                                      &g_state.lightVolumeUav))) return false;
+  g_state.lightVolumeSize = n;
+  return true;
+#else
+  std::string err;
+  return g_state.ensureLightVolume(n, err);
+#endif
+}
+
+// Recomputes the light volume only when its hash changed (never on camera motion).
+bool updateCinematicLightVolume(const pet_shader::TraceParams& base, bool cutMaskEnabled) {
+  loadCinematicQuality();
+  const int n = cinematicTier(g_vol3d.cinematicQuality).lightN;
+  const std::uint64_t hash = computeLightVolumeHash();
+  if (g_vol3d.lightVolumeValid && hash == g_vol3d.lightVolumeHash && g_state.lightVolumeSize == n) {
+#ifdef _WIN32
+    if (g_state.lightVolumeView) return true;
+#else
+    if (g_state.lightVolumeTexture) return true;
+#endif
+  }
+#ifdef _WIN32
+  if (!g_state.lightVolumeShader || !g_state.traceParams) return false;
+#else
+  if (!g_state.lightVolumeShader) return false;
+#endif
+  if (!ensureLightVolumeTexture(n)) return false;
+  pet_shader::TraceParams params = base;
+  params.dims[3] = static_cast<float>(n);
+  params.extra[3] = static_cast<float>(std::clamp(g_vol3d.cinematicQuality, 0, 2));
+  applyCinematicRig(params);
+  const auto t0 = std::chrono::steady_clock::now();
+#ifdef _WIN32
+  g_state.context->UpdateSubresource(g_state.traceParams, 0, nullptr, &params, 0, 0);
+  g_state.context->CSSetShader(g_state.lightVolumeShader, nullptr, 0);
+  g_state.context->CSSetConstantBuffers(0, 1, &g_state.traceParams);
+  ID3D11ShaderResourceView* srvs[2] = {g_state.volumeView,
+                                       cutMaskEnabled ? g_state.cutMaskView : nullptr};
+  g_state.context->CSSetShaderResources(0, 2, srvs);
+  g_state.context->CSSetSamplers(0, 1, &g_state.sampler);
+  ID3D11UnorderedAccessView* uavs[1] = {g_state.lightVolumeUav};
+  g_state.context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+  const UINT groups = static_cast<UINT>((n + 3) / 4);
+  g_state.context->Dispatch(groups, groups, groups);
+  ID3D11UnorderedAccessView* noUav[1] = {nullptr};
+  g_state.context->CSSetUnorderedAccessViews(0, 1, noUav, nullptr);
+  ID3D11ShaderResourceView* noSrv[2] = {nullptr, nullptr};
+  g_state.context->CSSetShaderResources(0, 2, noSrv);
+  g_state.context->CSSetShader(nullptr, nullptr, 0);
+#else
+  std::string err;
+  if (!g_state.dispatchLightVolume(params, n, cutMaskEnabled && g_state.cutMaskTexture, err)) {
+    return false;
+  }
+  glFinish();
+#endif
+  g_vol3d.lightVolumeMs =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  g_vol3d.lightVolumeHash = hash;
+  g_vol3d.lightVolumeValid = true;
+  return true;
+}
+
 std::uint64_t computeCinematicHash(int outWidth, int outHeight) {
   std::uint64_t h = 14695981039346656037ULL;
   auto mixU64 = [&](std::uint64_t v) {
@@ -2423,6 +2681,8 @@ bool dispatchCinematic(std::string& error) {
     return false;
   }
   const pet::DicomSeries& series = g_state.series;
+  loadCinematicQuality();
+  const CinematicQualityTier& tier = cinematicTier(g_vol3d.cinematicQuality);
   int outWidth = std::clamp(g_state.volumeWidth, 64, 512);
   int outHeight = std::clamp(g_state.volumeHeight, 64, 512);
   if (g_vol3d.visible) {
@@ -2433,7 +2693,7 @@ bool dispatchCinematic(std::string& error) {
       vw = std::max<int>(cr.right - cr.left, 256);
       vh = std::max<int>(cr.bottom - cr.top - 48, 256);
     }
-    const int maxDim = g_vol3d.interacting ? 384 : 1024;
+    const int maxDim = g_vol3d.interacting ? tier.interactiveDim : tier.staticDim;
     const int curMax = std::max(vw, vh);
     if (curMax > maxDim) {
       vw = std::max(256, vw * maxDim / curMax);
@@ -2458,9 +2718,10 @@ bool dispatchCinematic(std::string& error) {
     g_vol3d.cinematicSpp = 0;
     g_vol3d.cinematicStateHash = stateHash;
   }
-  const int batchSpp = (g_vol3d.cinematicSpp < 16) ? 4 : 8;
+  const int q = std::clamp(g_vol3d.cinematicQuality, 0, 2);
+  const int batchSpp = q <= 0 ? 2 : (q == 1 ? 4 : ((g_vol3d.cinematicSpp < 16) ? 4 : 8));
   const int sppThisPass =
-      g_vol3d.interacting ? 1 : std::min(batchSpp, Vol3dPanel::kCinematicTargetSpp - g_vol3d.cinematicSpp);
+      g_vol3d.interacting ? 1 : std::min(batchSpp, tier.targetSpp - g_vol3d.cinematicSpp);
   if (sppThisPass <= 0) {
     g_state.traceDisplay = true;
     return true;
@@ -2510,14 +2771,20 @@ bool dispatchCinematic(std::string& error) {
   params.extra[1] = static_cast<float>(g_vol3d.cinematicSpp);
   params.extra[2] = static_cast<float>(sppThisPass);
   params.extra[3] = static_cast<float>(++g_vol3d.cinematicFrameSeed & 0xFFFFu);
+  applyCinematicRig(params);
+  // Interactive rotation: deterministic light-volume pass (extra.y = -1) when the cache is ready.
+  const bool interactiveLight =
+      g_vol3d.interacting && updateCinematicLightVolume(params, view.cutMaskEnabled);
+  if (interactiveLight) params.extra[1] = -1.0f;
 
 #ifdef _WIN32
   g_state.context->UpdateSubresource(g_state.traceParams, 0, nullptr, &params, 0, 0);
   g_state.context->CSSetShader(g_state.cinematicShader, nullptr, 0);
   g_state.context->CSSetConstantBuffers(0, 1, &g_state.traceParams);
-  ID3D11ShaderResourceView* srvs[2] = {
-      g_state.volumeView, view.cutMaskEnabled ? g_state.cutMaskView : nullptr};
-  g_state.context->CSSetShaderResources(0, 2, srvs);
+  ID3D11ShaderResourceView* srvs[3] = {
+      g_state.volumeView, view.cutMaskEnabled ? g_state.cutMaskView : nullptr,
+      interactiveLight ? g_state.lightVolumeView : nullptr};
+  g_state.context->CSSetShaderResources(0, 3, srvs);
   g_state.context->CSSetSamplers(0, 1, &g_state.sampler);
   ID3D11UnorderedAccessView* uavs[2] = {g_state.traceUav, g_state.cinematicAccumUav};
   g_state.context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
@@ -2525,7 +2792,7 @@ bool dispatchCinematic(std::string& error) {
                             static_cast<UINT>((outHeight + 7) / 8), 1);
   const int newSpp = g_vol3d.interacting
                          ? 1
-                         : std::min(Vol3dPanel::kCinematicTargetSpp,
+                         : std::min(tier.targetSpp,
                                     g_vol3d.cinematicSpp + sppThisPass);
   if (!g_vol3d.interacting && newSpp >= 16 && g_state.cinematicDenoiseShader) {
     g_state.context->CSSetShader(g_state.cinematicDenoiseShader, nullptr, 0);
@@ -2534,8 +2801,8 @@ bool dispatchCinematic(std::string& error) {
   }
   ID3D11UnorderedAccessView* noUavs[2] = {nullptr, nullptr};
   g_state.context->CSSetUnorderedAccessViews(0, 2, noUavs, nullptr);
-  ID3D11ShaderResourceView* noViews[2] = {nullptr, nullptr};
-  g_state.context->CSSetShaderResources(0, 2, noViews);
+  ID3D11ShaderResourceView* noViews[3] = {nullptr, nullptr, nullptr};
+  g_state.context->CSSetShaderResources(0, 3, noViews);
   g_state.context->CSSetShader(nullptr, nullptr, 0);
 #else
   static_assert(sizeof(params) == 11 * 16);
@@ -2545,7 +2812,7 @@ bool dispatchCinematic(std::string& error) {
   }
   const int newSpp = g_vol3d.interacting
                          ? 1
-                         : std::min(Vol3dPanel::kCinematicTargetSpp,
+                         : std::min(tier.targetSpp,
                                     g_vol3d.cinematicSpp + sppThisPass);
   if (!g_vol3d.interacting && newSpp >= 16 && g_state.cinematicDenoiseShader) {
     g_state.dispatchCinematicDenoise(g_state.cinematicDenoiseShader, params, g_state.traceTexture,
@@ -9245,7 +9512,7 @@ std::wstring overlaySignature(int width, int height, bool includeSlice = true) {
   // t79u: полоска 3D живёт в оверлее — hover/press/режим/пресеты должны её перерисовать.
   add(g_vol3d.visible ? 1 : 0); add(g_vol3d.mode); add(g_vol3d.vrPreset); add(g_vol3d.cinematicSpp);
   add(g_vol3d.mipMap); add(g_vol3d.petPreset);
-  add(g_vol3d.chromeHover); add(g_vol3d.chromePress);
+  add(g_vol3d.chromeHover); add(g_vol3d.chromePress); add(g_vol3d.cinematicQuality);
   add(g_vol3d.autoSpin ? 1 : 0); add(g_vol3d.clipEnabled ? 1 : 0);
   add(g_vol3d.scissorActive ? 1 : 0); add(g_vol3d.lassoActive ? 1 : 0);
   add(static_cast<int>(g_vol3d.lassoScreenPts.size()));
@@ -15348,6 +15615,11 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
           return 0;
         }
       }
+      if (g_vol3d.visible && g_vol3d.mode == 3 &&
+          vol3dChromeHitId(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)) == 17) {
+        showCinematicQualityMenu();
+        return 0;
+      }
       SetCapture(window);
       g_navDragging = true;
       g_rbuttonZoom = true;
@@ -18359,6 +18631,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
       (2 * kBtnW + 1 * 3) + 9 +          // Spin / Clip
       (3 * kBtnW + 2 * 3) +              // Scissor / Undo / ResetCuts
       (hasSkullStrip ? (3 + kBtnW) : 0) + 9 +  // Skull-strip (MR)
+      (g_vol3d.mode == 3 ? (52 + 9) : 0) +  // Cinematic quality (LQ/MQ/HQ)
       kBtnW;                             // Reset view
   const int dockW = std::min(width - 24, contentW + kPadX * 2);
   const int dockBottom = std::max(top0 + kDockH + 8, height - 16);
@@ -18742,6 +19015,40 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     g_vol3d.skullStripRect = RECT{};
     x += 6;
   }
+  // 17. Качество Cinematic: столбики уровня + бейдж LQ / MQ / HQ (только в Cinematic).
+  if (g_vol3d.mode == 3) {
+    loadCinematicQuality();
+    const int q = std::clamp(g_vol3d.cinematicQuality, 0, 2);
+    const COLORREF icon = frame(g_vol3d.qualityRect, 17, x, 52, false);
+    RECT& r = g_vol3d.qualityRect;
+    const int bx = r.left + 5;
+    const int base = (r.top + r.bottom) / 2 + 6;
+    for (int i = 0; i < 3; ++i) {
+      const int bh = 4 + i * 4;
+      RECT bar{bx + i * 4, base - bh, bx + i * 4 + 3, base};
+      if (i <= q) {
+        HBRUSH bb = CreateSolidBrush(icon);
+        FillRect(dc, &bar, bb);
+        DeleteObject(bb);
+      } else {
+        HPEN bp = stroke(icon, 1);
+        HGDIOBJ op = SelectObject(dc, bp);
+        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        Rectangle(dc, bar.left, bar.top, bar.right, bar.bottom);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(bp);
+      }
+    }
+    static HFONT qFont = CreateFontW(-9, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                     CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    RECT qr{bx + 12, r.top, r.right - 1, r.bottom};
+    text(qr, q <= 0 ? L"LQ" : (q == 1 ? L"MQ" : L"HQ"), icon, qFont);
+    x = r.right + 9;
+  } else {
+    g_vol3d.qualityRect = RECT{};
+  }
   divider(x);
   // 10. Сброс вида: стрелка против часовой.
   {
@@ -18770,18 +19077,23 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     case 14: right = L"Восстановить весь объём"; break;
     case 16: right = g_vol3d.cutMask.baseMaskActive ? L"Показать череп (МРТ)" : L"Убрать череп (МРТ)"; break;
     case 10: right = L"Сброс вида"; break;
+    case 17:
+      right = std::wstring(L"Качество 3D Cinematic: ") +
+              cinematicQualityName(std::clamp(g_vol3d.cinematicQuality, 0, 2)) +
+              L" (клик — переключить: Низкое / Среднее / Высокое)";
+      break;
     default: break;
   }
   const bool tip = !right.empty();
   if (!tip) {
     wchar_t hud[256];
     if (g_vol3d.mode == 3) {
-      if (g_vol3d.cinematicSpp >= Vol3dPanel::kCinematicTargetSpp) {
+      if (g_vol3d.cinematicSpp >= cinematicTier(g_vol3d.cinematicQuality).targetSpp) {
         swprintf(hud, 256, L"CINEMATIC · COMPLETE (%d spp) · W/L %.0f/%.0f",
-                 Vol3dPanel::kCinematicTargetSpp, g_state.windowWidth, g_state.windowLevel);
+                 cinematicTier(g_vol3d.cinematicQuality).targetSpp, g_state.windowWidth, g_state.windowLevel);
       } else {
         swprintf(hud, 256, L"CINEMATIC · %d/%d spp · W/L %.0f/%.0f",
-                 g_vol3d.cinematicSpp, Vol3dPanel::kCinematicTargetSpp,
+                 g_vol3d.cinematicSpp, cinematicTier(g_vol3d.cinematicQuality).targetSpp,
                  g_state.windowWidth, g_state.windowLevel);
       }
     } else {
@@ -18796,12 +19108,12 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     std::wstring statusText;
     wchar_t hud[256];
     if (g_vol3d.mode == 3) {
-      if (g_vol3d.cinematicSpp >= Vol3dPanel::kCinematicTargetSpp) {
+      if (g_vol3d.cinematicSpp >= cinematicTier(g_vol3d.cinematicQuality).targetSpp) {
         swprintf(hud, 256, L"CINEMATIC · %d spp · W/L %.0f/%.0f",
-                 Vol3dPanel::kCinematicTargetSpp, g_state.windowWidth, g_state.windowLevel);
+                 cinematicTier(g_vol3d.cinematicQuality).targetSpp, g_state.windowWidth, g_state.windowLevel);
       } else {
         swprintf(hud, 256, L"CINEMATIC · %d/%d spp · W/L %.0f/%.0f",
-                 g_vol3d.cinematicSpp, Vol3dPanel::kCinematicTargetSpp,
+                 g_vol3d.cinematicSpp, cinematicTier(g_vol3d.cinematicQuality).targetSpp,
                  g_state.windowWidth, g_state.windowLevel);
       }
     } else {
@@ -18849,6 +19161,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
       case 14: hr = &g_vol3d.cutResetRect; break;
       case 16: hr = &g_vol3d.skullStripRect; break;
       case 10: hr = &g_vol3d.resetRect; break;
+      case 17: hr = &g_vol3d.qualityRect; break;
       default: break;
     }
     if (hr && hr->right > hr->left) {
@@ -18964,7 +19277,30 @@ int vol3dChromeHitId(int x, int y) {
   if (inside(g_vol3d.cutResetRect, x, y)) return 14;
   if (inside(g_vol3d.skullStripRect, x, y)) return 16;
   if (inside(g_vol3d.resetRect, x, y)) return 10;
+  if (g_vol3d.mode == 3 && inside(g_vol3d.qualityRect, x, y)) return 17;
   return -1;
+}
+
+// ПКМ по кнопке качества Cinematic: меню «Качество Cinematic» с тремя уровнями.
+void showCinematicQualityMenu() {
+  if (!g_state.window) return;
+  loadCinematicQuality();
+  HMENU menu = CreatePopupMenu();
+  if (!menu) return;
+  AppendMenuW(menu, MF_STRING, 0, L"Качество Cinematic");
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  const wchar_t* labels[3] = {L"Низкое", L"Среднее", L"Высокое"};
+  for (int i = 0; i < 3; ++i) {
+    AppendMenuW(menu, MF_STRING | (g_vol3d.cinematicQuality == i ? MF_CHECKED : 0),
+                4100 + static_cast<UINT>(i), labels[i]);
+  }
+  POINT point{0, 0};
+  GetCursorPos(&point);
+  SetForegroundWindow(g_state.window);
+  const int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, 0,
+                                     g_state.window, nullptr);
+  DestroyMenu(menu);
+  if (command >= 4100 && command <= 4102) setCinematicQuality(command - 4100);
 }
 
 bool handleVol3dPanelClick(int x, int y) {
@@ -19073,6 +19409,10 @@ bool handleVol3dPanelClick(int x, int y) {
       break;
     case 10:
       vol3dApplySmartDefaults();
+      break;
+    case 17:
+      loadCinematicQuality();
+      setCinematicQuality((std::clamp(g_vol3d.cinematicQuality, 0, 2) + 1) % 3);
       break;
     default:
       break;
@@ -25401,7 +25741,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
       g_state.sliceDirty = true;
       g_allPanesDirty = true;
     } else if (g_vol3d.visible && g_vol3d.mode == 3 && !g_vol3d.interacting &&
-               g_vol3d.cinematicSpp > 0 && g_vol3d.cinematicSpp < Vol3dPanel::kCinematicTargetSpp &&
+               g_vol3d.cinematicSpp > 0 && g_vol3d.cinematicSpp < cinematicTier(g_vol3d.cinematicQuality).targetSpp &&
                g_state.cinematicShader) {
       g_state.sliceDirty = true;
       g_allPanesDirty = true;

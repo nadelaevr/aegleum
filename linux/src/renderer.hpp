@@ -162,21 +162,22 @@ void copyFrame(GLuint src, GLuint dst, int width, int height) {
 
 struct State {
   GLuint vao = 0, paramsBuffer = 0;
-  GLuint imageShader = 0, surfaceShader = 0, mprShader = 0, traceShader = 0, cinematicShader = 0, cinematicDenoiseShader = 0;
+  GLuint imageShader = 0, surfaceShader = 0, mprShader = 0, traceShader = 0, cinematicShader = 0, cinematicDenoiseShader = 0, lightVolumeShader = 0;
   GLuint volumeTexture = 0, cutMaskTexture = 0, sliceTexture = 0, colourTexture = 0;
-  GLuint mprTexture = 0, traceTexture = 0, cinematicAccumTexture = 0;
+  GLuint mprTexture = 0, traceTexture = 0, cinematicAccumTexture = 0, lightVolumeTexture = 0;
+  int lightVolumeSize = 0;
   GLuint panelTexture = 0, overlayTexture = 0, frameTexture = 0;
   Target renderTarget;
 
   void release() {
     glUseProgram(0);
-    for (GLuint p : {imageShader, surfaceShader, mprShader, traceShader, cinematicShader, cinematicDenoiseShader}) {
+    for (GLuint p : {imageShader, surfaceShader, mprShader, traceShader, cinematicShader, cinematicDenoiseShader, lightVolumeShader}) {
       if (p) glDeleteProgram(p);
     }
     glDeleteVertexArrays(1, &vao);
     glDeleteBuffers(1, &paramsBuffer);
     GLuint textures[] = {volumeTexture, cutMaskTexture, sliceTexture, colourTexture, mprTexture,
-                         traceTexture, cinematicAccumTexture, panelTexture, overlayTexture, frameTexture};
+                         traceTexture, cinematicAccumTexture, lightVolumeTexture, panelTexture, overlayTexture, frameTexture};
     glDeleteTextures(sizeof(textures) / sizeof(GLuint), textures);
     renderTarget.release();
     *this = {};
@@ -201,6 +202,8 @@ struct State {
     cinematicShader = program("cinematic", GL_COMPUTE_SHADER, cinematicSource, cinErr);
     std::string denErr;
     cinematicDenoiseShader = program("cinematicDenoise", GL_COMPUTE_SHADER, cinematicDenoiseSource, denErr);
+    std::string lvErr;
+    lightVolumeShader = program("lightVolume", GL_COMPUTE_SHADER, lightVolumeSource, lvErr);
     return true;
   }
 
@@ -240,12 +243,49 @@ struct State {
       glBindTexture(GL_TEXTURE_3D, cutMaskTexture);
       glActiveTexture(GL_TEXTURE0);
     }
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_3D, lightVolumeTexture);
+    glActiveTexture(GL_TEXTURE0);
     glBindImageTexture(0, outputTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
     glBindImageTexture(1, accumTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
     glDispatchCompute((width + 7) / 8, (height + 7) / 8, 1);
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT |
                     GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
     return check("cinematic dispatch", error);
+  }
+
+  // Allocates the RGBA8 3D light volume (N x N x N) used by interactive Cinematic.
+  bool ensureLightVolume(int n, std::string& error) {
+    if (lightVolumeTexture && lightVolumeSize == n) return true;
+    releaseTexture(lightVolumeTexture);
+    lightVolumeSize = 0;
+    initTexture(GL_TEXTURE_3D, lightVolumeTexture);
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, n, n, n, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    if (!check("3D light volume allocation", error)) {
+      releaseTexture(lightVolumeTexture);
+      return false;
+    }
+    lightVolumeSize = n;
+    return true;
+  }
+
+  template <typename Params>
+  bool dispatchLightVolume(const Params& params, int n, bool cutMaskBound, std::string& error) const {
+    if (!lightVolumeShader || !lightVolumeTexture) {
+      error = "cinematic light volume shader is not available";
+      return false;
+    }
+    glUseProgram(lightVolumeShader);
+    setParams(params);
+    bind(GL_TEXTURE_3D, volumeTexture);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_3D, cutMaskBound ? cutMaskTexture : 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindImageTexture(0, lightVolumeTexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA8);
+    glDispatchCompute((n + 3) / 4, (n + 3) / 4, (n + 3) / 4);
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+    glBindImageTexture(0, 0, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA8);
+    return check("light volume dispatch", error);
   }
 
   template <typename Params>
