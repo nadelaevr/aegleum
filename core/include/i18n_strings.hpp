@@ -85,7 +85,7 @@ inline constexpr TranslationEntry kTranslations[] = {
   {"Измерение угла (3 точки): A → вершина B → C", "Angle measurement (3 points): A → vertex B → C"},
   {"Стрелка-указатель: тяните ЛКМ от хвоста к острию", "Arrow pointer: drag with LMB from tail to tip"},
   {"Рисование карандашом: свободный штрих (Esc — выход)", "Pencil drawing: freehand stroke (Esc — exit)"},
-  {"О приложении (Aegleum 1.3.2)", "About (Aegleum 1.3.2)"},
+  {"О приложении (Aegleum 1.3.3)", "About (Aegleum 1.3.3)"},
   {"аксиальная ", "axial "},
   {"корональная ", "coronal "},
   {"сагиттальная ", "sagittal "},
