@@ -167,7 +167,7 @@ inline void readDoubleArray(const mrs_ui::JsonVal* arr, std::vector<double>& out
 
 inline bool loadDynPetViewJson(const std::string& path, DynPetViewState& st) {
   st = DynPetViewState{};
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(mrs_ui::moduleViewPathFromUtf8(path), std::ios::binary);
   if (!in) return false;
   std::ostringstream ss;
   ss << in.rdbuf();

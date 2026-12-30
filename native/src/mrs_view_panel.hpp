@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -302,8 +303,15 @@ struct MrsViewState {
   std::wstring copiedToast;
 };
 
+// Module results use UTF-8 paths. On Windows a narrow std::ifstream interprets
+// its filename in the active ANSI code page, which breaks non-ASCII folders.
+inline std::filesystem::path moduleViewPathFromUtf8(const std::string& utf8) {
+  return std::filesystem::path(std::u8string(
+      reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+}
+
 inline bool loadMrsViewJson(const std::string& path, MrsViewState& st) {
-  std::ifstream ifs(path, std::ios::binary);
+  std::ifstream ifs(moduleViewPathFromUtf8(path), std::ios::binary);
   if (!ifs.is_open()) return false;
   std::ostringstream ss;
   ss << ifs.rdbuf();
