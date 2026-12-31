@@ -16,6 +16,7 @@ cairo_t* linuxPaintContext(HWND) { return nullptr; }
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -117,7 +118,7 @@ int main() {
   in.peakVolumeMl = 1.0;
   in.peakRadiusMm = 6.2;
 
-  const std::string outPath = "/tmp/test_dynpet_voxel_card.png";
+  const std::string outPath = (std::filesystem::temp_directory_path() / "test_dynpet_voxel_card.png").string();
   if (!dynpet_export::renderVoxelCardPng(in, outPath)) {
     std::cerr << "FAIL: renderVoxelCardPng returned false\n";
     return 1;
