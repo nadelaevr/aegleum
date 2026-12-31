@@ -25616,15 +25616,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
   DragAcceptFiles(window, TRUE);
 #ifdef _WIN32
   {
-    HICON big = createAppIcon(64);
-    HICON small = createAppIcon(32);
-    if (big) {
-      SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
-      SetClassLongPtrW(window, GCLP_HICON, reinterpret_cast<LONG_PTR>(big));
+    HICON bigIcon = createAppIcon(64);
+    HICON smallIcon = createAppIcon(32);
+    if (bigIcon) {
+      SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
+      SetClassLongPtrW(window, GCLP_HICON, reinterpret_cast<LONG_PTR>(bigIcon));
     }
-    if (small) {
-      SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small));
-      SetClassLongPtrW(window, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(small));
+    if (smallIcon) {
+      SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
+      SetClassLongPtrW(window, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(smallIcon));
     }
   }
 #else
