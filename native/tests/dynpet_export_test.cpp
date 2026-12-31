@@ -189,7 +189,7 @@ int main() {
     in.sliceW = 128;
     in.sliceH = 128;
     in.sliceBgra = std::move(bgraGray);
-    const std::string cyrPath = "/tmp/тест_карточка_вокселя.png";
+    const std::string cyrPath = (std::filesystem::temp_directory_path().string() + "/тест_карточка_вокселя.png");
     if (!dynpet_export::renderVoxelCardPng(in, cyrPath)) {
       std::cerr << "FAIL: renderVoxelCardPng with Cyrillic path failed\n";
       return 1;
@@ -404,7 +404,7 @@ int main() {
     card113.thrDelta = 0.30; card113.thrMinCluster = 45;
     card113.peakVolumeMl = 1.0; card113.peakRadiusMm = 6.2;
 
-    const std::string out113 = "/tmp/test_dynpet_voxel_card_113.png";
+    const std::string out113 = (std::filesystem::temp_directory_path().string() + "/test_dynpet_voxel_card_113.png");
     if (!dynpet_export::renderVoxelCardPng(card113, out113)) {
       std::cerr << "FAIL: renderVoxelCardPng(1.1.13) returned false\n";
       return 1;
