@@ -7083,6 +7083,7 @@ void openUiMenu(int kind) {
 
 
 void fusePetOntoPane(int index, int pane);
+void syncNewPaneToReference(int targetPane, int refPane);
 
 // Перетаскивание серии из списка в конкретное окно: загружаем только её и
 // только в эту панель. Раскладка, ориентация, pan/zoom и содержимое остальных
@@ -7194,7 +7195,6 @@ void applySeriesToPane(int index, int pane) {
   restorePaneView(pane);
   g_seriesPanel.selected = index;
   setWindowLevelFromSeries();
-  void syncNewPaneToReference(int targetPane, int refPane);
   syncNewPaneToReference(pane, prevActivePane);
   g_state.sliceDirty = true;
   InvalidateRect(g_state.window, nullptr, FALSE);
