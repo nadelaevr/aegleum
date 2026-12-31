@@ -1,6 +1,7 @@
 // Accuracy + speed tests for rigid coregistration and signed subtraction.
 // Synthetic phantoms: brain-like, whole-body-like, multimodal, subtraction.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>

@@ -32,7 +32,7 @@ target_link_libraries(pet_core PUBLIC Threads::Threads)
 
 if(WIN32)
   target_link_libraries(pet_core PUBLIC ws2_32)
-  target_compile_definitions(pet_core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_compile_definitions(pet_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
 # JPEG-LS: CharLS (BSD-3) лежит в third_party, чтобы сборка не зависела от сети.
