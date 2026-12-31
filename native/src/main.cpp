@@ -328,6 +328,11 @@ inline bool isModuleResultTabId(const std::wstring& id);
 inline void removeModuleResultTabState(const std::wstring& id);
 
 void showAboutDialog(HWND parent);
+// Тихая проверка обновлений (определена в about_dialog.hpp ниже).
+constexpr UINT kMsgUpdateCheckDone = WM_APP + 240;
+bool updateAvailable();
+void startUpdateCheck(HWND window, bool again = false);
+void onUpdateCheckDone(HWND window);
 
 namespace {
 
@@ -3633,7 +3638,7 @@ void updateTitle(HWND window, double fps) {
   // Форматирование без printf-семейства: у MSVC и MinGW разные сигнатуры.
   const int whole = static_cast<int>(fps);
   const int tenth = static_cast<int>((fps - static_cast<double>(whole)) * 10.0);
-  std::wstring text = L"Aegleum 1.3.3";
+  std::wstring text = L"Aegleum 1.4.0";
   if (emptyViewport()) {
     SetWindowTextW(window, text.c_str());
     return;
@@ -5077,7 +5082,7 @@ PanelButton g_panelButtons[kActionCount] = {
     {L"Измерение угла (3 точки): A → вершина B → C", kActionAngle, {}, false, true},
     {L"Стрелка-указатель: тяните ЛКМ от хвоста к острию", kActionArrow, {}, false, true},
     {L"Рисование карандашом: свободный штрих (Esc — выход)", kActionPencil, {}, false, true},
-    {L"О приложении (Aegleum 1.3.3)", kActionAbout, {}, true},
+    {L"О приложении (Aegleum 1.4.0)", kActionAbout, {}, true},
     {L"Язык интерфейса: EN / RU", kActionLanguage, {}, false},
 };
 
@@ -5311,6 +5316,7 @@ std::wstring panelSignature(int width) {
   s += L"|" + std::to_wstring(activePaneInvert() ? 1 : 0);  // t88u: подсветка «Негатив»
   s += L"|" + std::to_wstring(g_activePane);
   s += L"|" + std::to_wstring(g_state.fusionLoaded ? 1 : 0);
+  s += L"|" + std::to_wstring(updateAvailable() ? 1 : 0);  // точка обновления на кнопке «О приложении»
   s += L"|" + std::to_wstring(g_state.fusionVisible ? 1 : 0);
   s += L"|" + std::to_wstring(g_state.traceDisplay ? 1 : 0);
   s += L"|" + std::to_wstring(g_state.windowAuto ? 1 : 0);
@@ -5984,6 +5990,21 @@ void buildPanel(int width) {
       if (hasMenu) {
         drawDropdownChevron(dc, rect.right - 7, rect.bottom - 5, icon);
       }
+    }
+    if (button.action == kActionAbout && updateAvailable()) {
+      // Тихая отметка о доступном обновлении: маленькая точка #48B6EE в углу кнопки «О приложении».
+      const int d = 7;
+      const int dx = rect.right - d - 2;
+      const int dy = rect.top + 2;
+      HBRUSH dotBrush = CreateSolidBrush(ui_tokens::kAccent);
+      HPEN dotPen = CreatePen(PS_SOLID, 1, ui_tokens::kAccent);
+      HGDIOBJ oldBrush = SelectObject(dc, dotBrush);
+      HGDIOBJ oldPen = SelectObject(dc, dotPen);
+      Ellipse(dc, dx, dy, dx + d, dy + d);
+      SelectObject(dc, oldBrush);
+      SelectObject(dc, oldPen);
+      DeleteObject(dotBrush);
+      DeleteObject(dotPen);
     }
     if (button.action == kActionSync && g_syncMode != 0) {
       const wchar_t* mode = g_syncMode == 2 ? L"2" : L"1";
@@ -14329,7 +14350,7 @@ void openFromUi(const std::wstring& path) {
   bool ok = false;
   if (isNifti) ok = openNiftiAsSeries(path, false);
   else ok = openLocalStudyPath(path);
-  if (ok && !isNifti) SetWindowTextW(g_state.window, L"Aegleum 1.3.3");
+  if (ok && !isNifti) SetWindowTextW(g_state.window, L"Aegleum 1.4.0");
   endLoadProgress();
   g_loading = false;
 }
@@ -14469,7 +14490,7 @@ void openDroppedStudy(const std::vector<std::wstring>& paths) {
   }
   endLoadProgress();
   g_loading = false;
-  if (opened) SetWindowTextW(g_state.window, L"Aegleum 1.3.3");
+  if (opened) SetWindowTextW(g_state.window, L"Aegleum 1.4.0");
 }
 
 // t88u: системный курсор при активном 3D-курсоре.
@@ -14530,6 +14551,9 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
       render(window);
       return 0;
     }
+    case kMsgUpdateCheckDone:
+      onUpdateCheckDone(window);
+      return 0;
     case WM_APP + 211:  // kMsgPacsStreamApply
       applyPacsStreamResult(lParam);
       return 0;
@@ -17500,7 +17524,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
   if (options.sized) showCommand = SW_SHOW;
 #endif
   AdjustWindowRect(&desired, WS_OVERLAPPEDWINDOW, FALSE);
-  HWND window = CreateWindowExW(0, windowClass.lpszClassName, L"Aegleum 1.3.3",
+  HWND window = CreateWindowExW(0, windowClass.lpszClassName, L"Aegleum 1.4.0",
                                 WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                                 desired.right - desired.left, desired.bottom - desired.top,
                                 nullptr, nullptr, instance, nullptr);
@@ -17634,6 +17658,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
   }
   if (options.pacs) pacs_dialog::open(window);
 #endif
+  // Одна тихая фоновая проверка обновлений при обычном интерактивном запуске.
+  // Скрытые служебные запуски (--shot-all и т.п.) помечены quiet и проверку не делают.
+  if (!g_state.quiet) startUpdateCheck(window);
+
   if (!opened) showEmptyViewport();
   UpdateWindow(window);
 

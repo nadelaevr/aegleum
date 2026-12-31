@@ -5,6 +5,12 @@
 namespace i18n {
 struct TranslationEntry { const char* ru; const char* en; };
 inline constexpr TranslationEntry kTranslations[] = {
+  {"О приложении (Aegleum 1.4.0) · Доступно обновление Aegleum %s", "About (Aegleum 1.4.0) · Update available: Aegleum %s"},
+  {"Доступна версия v", "Version v"},
+  {" — скачать", " available — download"},
+  {"Установлена актуальная версия", "Up to date"},
+  {"Проверить обновления", "Check for updates"},
+  {"Проверка обновлений…", "Checking for updates…"},
   {"объём доступен только для открытой серии", "volume is available only for an open series"},
   {"у серии нет размеров объёма", "the series has no volume dimensions"},
   {"срезы разного размера — объём невозможен", "slices have different sizes — volume is not possible"},
@@ -85,7 +91,7 @@ inline constexpr TranslationEntry kTranslations[] = {
   {"Измерение угла (3 точки): A → вершина B → C", "Angle measurement (3 points): A → vertex B → C"},
   {"Стрелка-указатель: тяните ЛКМ от хвоста к острию", "Arrow pointer: drag with LMB from tail to tip"},
   {"Рисование карандашом: свободный штрих (Esc — выход)", "Pencil drawing: freehand stroke (Esc — exit)"},
-  {"О приложении (Aegleum 1.3.3)", "About (Aegleum 1.3.3)"},
+  {"О приложении (Aegleum 1.4.0)", "About (Aegleum 1.4.0)"},
   {"аксиальная ", "axial "},
   {"корональная ", "coronal "},
   {"сагиттальная ", "sagittal "},

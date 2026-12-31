@@ -79,6 +79,6 @@ RES_OBJ="$OBJ_DIR/aegleum.res"
   "${OBJECTS[@]}" "${OPENJPEG_OBJECTS[@]}" "$RES_OBJ" \
   -o "$OUT" \
   -Wl,--subsystem,windows \
-  -ld3d11 -ldxgi -luser32 -lgdi32 -lshell32 -lcomdlg32 -lcomctl32 -lgdiplus -lole32 -lws2_32
+  -ld3d11 -ldxgi -luser32 -lgdi32 -lshell32 -lcomdlg32 -lcomctl32 -lgdiplus -lole32 -lws2_32 -lwinhttp
 
 echo "built $OUT (встроенные модули: $BUNDLE)"
