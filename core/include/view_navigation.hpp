@@ -7,6 +7,7 @@
 #include <string>
 
 #include "dicom_series.hpp"
+#include "volume_grid.hpp"
 
 namespace pet {
 
@@ -99,6 +100,54 @@ inline int scrollOffsetFromTrackClick(int y, int trackTop, int trackH, int maxSc
   if (maxScroll <= 0 || trackH <= 0) return 0;
   const double frac = std::clamp(static_cast<double>(y - trackTop) / static_cast<double>(trackH), 0.0, 1.0);
   return std::clamp(static_cast<int>(std::lround(frac * maxScroll)), 0, maxScroll);
+}
+
+// Вычисляет 3D AABB объёма в координатах пациента (LPS, мм) по всем 8 углам.
+inline bool volumeBoundsMm(const VolumeGrid& grid, double minMm[3], double maxMm[3]) {
+  if (grid.width <= 0 || grid.height <= 0 || grid.depth <= 0) return false;
+  for (int c = 0; c < 3; ++c) {
+    minMm[c] = 1.0e30;
+    maxMm[c] = -1.0e30;
+  }
+  const int xs[2] = {0, std::max(grid.width - 1, 0)};
+  const int ys[2] = {0, std::max(grid.height - 1, 0)};
+  const int zs[2] = {0, std::max(grid.depth - 1, 0)};
+  for (int ix : xs) {
+    for (int iy : ys) {
+      for (int iz : zs) {
+        double p[3] = {0.0, 0.0, 0.0};
+        volumePointMm(grid, ix, iy, iz, p);
+        for (int c = 0; c < 3; ++c) {
+          if (p[c] < minMm[c]) minMm[c] = p[c];
+          if (p[c] > maxMm[c]) maxMm[c] = p[c];
+        }
+      }
+    }
+  }
+  return true;
+}
+
+// Симметричная проверка: пересекаются ли два объёма в одном пространстве
+// пациента (LPS, мм). Раньше проверялось только попадание центра A в B — это
+// ломало синхронизацию и 3D-курсор в окне с крупным ПЭТ/МРТ-фьюжном, когда
+// рядом открыт локальный Т2 таза или Т2 Cube шеи.
+inline bool volumesSharePatientSpace(const VolumeGrid& a, const VolumeGrid& b,
+                                     const DicomSeries& seriesA, const DicomSeries& seriesB) {
+  if (!seriesA.patientId.empty() && !seriesB.patientId.empty() &&
+      seriesA.patientId != seriesB.patientId) {
+    return false;
+  }
+  double aMin[3], aMax[3], bMin[3], bMax[3];
+  if (!volumeBoundsMm(a, aMin, aMax) || !volumeBoundsMm(b, bMin, bMax)) return false;
+  for (int c = 0; c < 3; ++c) {
+    const double spanA = std::max(aMax[c] - aMin[c], 0.0);
+    const double spanB = std::max(bMax[c] - bMin[c], 0.0);
+    const double margin = std::max(15.0, 0.35 * std::min(spanA, spanB));
+    if (aMax[c] + margin < bMin[c] || bMax[c] + margin < aMin[c]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 }  // namespace pet

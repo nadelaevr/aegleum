@@ -4504,10 +4504,18 @@ struct PaneSeries {
 };
 PaneSeries g_paneSeries[kMaxPanes];
 void paneWindowLevel(int pane, double& w, double& l) {
-  if (pane >= 0 && pane < kMaxPanes && g_paneSeries[pane].loaded &&
-      g_paneSeries[pane].windowWidth > 1.0f) {
+  const bool ownSlot = pane >= 0 && pane < kMaxPanes && g_paneSeries[pane].loaded &&
+                       g_activeSeriesPane != pane;
+  if (ownSlot && g_paneSeries[pane].windowWidth > 1.0f) {
     w = g_paneSeries[pane].windowWidth;
     l = g_paneSeries[pane].windowLevel;
+  } else if (g_activeSeriesPane < 0 || g_activeSeriesPane == pane) {
+    w = g_state.windowWidth;
+    l = g_state.windowLevel;
+  } else if (g_activeSeriesPane >= 0 && g_activeSeriesPane < kMaxPanes &&
+             g_paneSeries[g_activeSeriesPane].windowWidth > 1.0f) {
+    w = g_paneSeries[g_activeSeriesPane].windowWidth;
+    l = g_paneSeries[g_activeSeriesPane].windowLevel;
   } else {
     w = g_state.windowWidth;
     l = g_state.windowLevel;
@@ -9105,8 +9113,10 @@ void syncPanesToCursorMm(const double mm[3]) {
       const int limit = std::max(axisSizeOf(axes.fixedAxis, geom) - 1, 0);
       target.mprIndex = std::clamp(static_cast<int>(std::llround(voxel[axes.fixedAxis])), 0, limit);
     } else if (target.viewMode == 0) {
-      target.sliceIndex = std::clamp(static_cast<int>(std::llround(voxel[2])), 0,
-                                    std::max(geom.depth - 1, 0));
+      target.sliceIndex = (geom.series && !geom.series->slices.empty())
+                              ? pet::closestSliceIndexByPositionMm(*geom.series, point)
+                              : std::clamp(static_cast<int>(std::llround(voxel[2])), 0,
+                                           std::max(geom.depth - 1, 0));
     }
     // Пересчитываем панель только если её срез действительно сместился:
     // панели, чья плоскость не изменилась, брать из кэша кадра.
@@ -9903,8 +9913,10 @@ void placeCursor3d(int pane, int x, int y) {
       const int limit = std::max(axisSizeOf(axes.fixedAxis, geom) - 1, 0);
       target.mprIndex = std::clamp(static_cast<int>(std::llround(voxel[axes.fixedAxis])), 0, limit);
     } else if (target.viewMode == 0) {
-      target.sliceIndex = std::clamp(static_cast<int>(std::llround(voxel[2])), 0,
-                                    std::max(geom.depth - 1, 0));
+      target.sliceIndex = (geom.series && !geom.series->slices.empty())
+                              ? pet::closestSliceIndexByPositionMm(*geom.series, point)
+                              : std::clamp(static_cast<int>(std::llround(voxel[2])), 0,
+                                           std::max(geom.depth - 1, 0));
     }
     g_paneDirty[i] = true;
   }
@@ -9963,7 +9975,11 @@ void drawCursor3d(HDC dc, int width, int height) {
     } else {
       continue;
     }
-    if (std::fabs(fixed - view.index) > 1.0) continue;
+    const bool onSlice =
+        std::fabs(fixed - view.index) <= 1.0 ||
+        (view.viewMode == 0 && geom.series && !geom.series->slices.empty() &&
+         std::abs(pet::closestSliceIndexByPositionMm(*geom.series, cursorMm) - view.index) <= 1);
+    if (!onSlice) continue;
     double sx = 0, sy = 0;
     if (!planePixelToScreen(view.area, view.scale, px, py, sx, sy)) continue;
     const int cx = static_cast<int>(view.area.left + sx);
@@ -12706,24 +12722,7 @@ int axisSizeOf(int axis, const PaneGeom& geom) {
 
 bool samePatientSpace(const pet::VolumeGrid& a, const pet::VolumeGrid& b,
                       const pet::DicomSeries& seriesA, const pet::DicomSeries& seriesB) {
-  if (!seriesA.patientId.empty() && !seriesB.patientId.empty() &&
-      seriesA.patientId != seriesB.patientId) {
-    return false;
-  }
-  double centre[3];
-  if (!seriesA.slices.empty()) {
-    pet::sliceCenterMm(seriesA, static_cast<int>(seriesA.slices.size() / 2), centre);
-  } else {
-    pet::volumePointMm(a, std::max(a.width / 2, 0), std::max(a.height / 2, 0), std::max(a.depth / 2, 0),
-                       centre);
-  }
-  double index[3];
-  gridCoords(b, centre, index);
-  const double marginX = std::max(8.0, b.width * 0.35);
-  const double marginY = std::max(8.0, b.height * 0.35);
-  const double marginZ = std::max(8.0, b.depth * 0.35);
-  return index[0] >= -marginX && index[0] <= b.width + marginX && index[1] >= -marginY &&
-         index[1] <= b.height + marginY && index[2] >= -marginZ && index[2] <= b.depth + marginZ;
+  return pet::volumesSharePatientSpace(a, b, seriesA, seriesB);
 }
 
 void copyGridGeometry(const pet::VolumeGrid& source, pet::VolumeGrid& target) {
@@ -23751,6 +23750,24 @@ int runGpuTest(const std::wstring& seriesPath, const std::wstring& petPath) {
 
       // Панель инструментов: манифест, геометрия кнопок, запрос исследования.
       if (!g_toolsPanel.visible) toggleToolsPanel();
+      const bool injectedTestTool = g_toolsPanel.tools.empty();
+      if (injectedTestTool) {
+        pet::ToolManifest testTool{};
+        testTool.id = "selftest-tool";
+        testTool.name = "Selftest Tool";
+        testTool.command = "stub";
+        pet::ToolParam p{};
+        p.id = "thr";
+        p.label = "Threshold";
+        p.type = pet::ToolParamType::Number;
+        p.value = 0.5;
+        p.min = 0.0;
+        p.max = 2.0;
+        p.step = 0.25;
+        testTool.params.push_back(std::move(p));
+        g_toolsPanel.tools.push_back(std::move(testTool));
+        g_toolsPanel.selected = 0;
+      }
       toolsPanelGeometry(uiWidth, uiHeight);
       const bool toolsOk = g_toolsPanel.visible && !g_toolsPanel.tools.empty() &&
                            g_toolsPanel.runRect.right > g_toolsPanel.runRect.left &&
@@ -23817,6 +23834,10 @@ int runGpuTest(const std::wstring& seriesPath, const std::wstring& petPath) {
         g_toolsRerunPending = false;
         toolsAdjustParam(0, -1);  // возвращаем значение
         g_toolsRerunPending = false;
+      }
+      if (injectedTestTool) {
+        g_toolsPanel.tools.clear();
+        g_toolsPanel.selected = -1;
       }
 
       // Карта результата: настоящий .nii, порог налету и отрисовка на срезе.

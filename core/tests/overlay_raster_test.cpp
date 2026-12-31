@@ -362,25 +362,43 @@ int main() {
       CHECK(std::abs(minX2 - minX1 * scale) <= 2 && std::abs(maxX2 - maxX1 * scale) <= 2);
       CHECK(std::abs(minY2 - minY1 * scale) <= 2 && std::abs(maxY2 - maxY1 * scale) <= 2);
 
-      // Каждый закрашенный логический пиксель даёт блок scale×scale в физическом
-      // буфере с тем же цветом (края выборки могут отличаться на 1 пиксель).
-      int drawn = 0, matched = 0;
+      // На масштабе 2 опорный физический пиксель (2x, 2y) попадает в ту же
+      // нормализованную точку (nx, ny), что и логический (x, y). Субпиксели
+      // (2x+dx, 2y+dy) смещены на +0.5 логического пикселя, поэтому на 1-воксельной
+      // пиле (3.375 px/воксель) ~15% столбцов законно переходят в соседний воксель
+      // и совпадают либо с (x, y), либо с соседним логическим пикселем (x+dx, y+dy).
+      int drawn = 0, anchorMatched = 0, neighborMatched = 0, blockMatched = 0;
       for (int y = 0; y < fbH; ++y)
         for (int x = 0; x < fbW; ++x) {
           const std::uint32_t logical = fb1[static_cast<std::size_t>(y) * fbW + x];
           if (logical == 0x00123456) continue;
           ++drawn;
+          if (fb2[static_cast<std::size_t>(y * scale) * fbW2 + (x * scale)] == logical) {
+            ++anchorMatched;
+          }
           bool blockOk = true;
-          for (int dy = 0; dy < scale && blockOk; ++dy)
+          bool nearOk = true;
+          for (int dy = 0; dy < scale; ++dy)
             for (int dx = 0; dx < scale; ++dx) {
               const std::uint32_t phys =
                   fb2[static_cast<std::size_t>(y * scale + dy) * fbW2 + (x * scale + dx)];
-              if (phys != logical) { blockOk = false; break; }
+              if (phys != logical) {
+                blockOk = false;
+                const int nx = std::min(x + dx, fbW - 1);
+                const int ny = std::min(y + dy, fbH - 1);
+                const std::uint32_t nb1 = fb1[static_cast<std::size_t>(y) * fbW + nx];
+                const std::uint32_t nb2 = fb1[static_cast<std::size_t>(ny) * fbW + x];
+                const std::uint32_t nb3 = fb1[static_cast<std::size_t>(ny) * fbW + nx];
+                if (phys != nb1 && phys != nb2 && phys != nb3) nearOk = false;
+              }
             }
-          if (blockOk) ++matched;
+          if (blockOk) ++blockMatched;
+          if (nearOk) ++neighborMatched;
         }
       CHECK(drawn > 1000);
-      CHECK(static_cast<double>(matched) / drawn > 0.97);
+      CHECK(static_cast<double>(anchorMatched) / drawn > 0.995);
+      CHECK(static_cast<double>(neighborMatched) / drawn > 0.99);
+      CHECK(static_cast<double>(blockMatched) / drawn > 0.80);
 
       // Маска на масштабе 2: контур рисуется в физических пикселях (на 2x он
       // тоньше), поэтому сверяем геометрию — bbox и порядок площади.

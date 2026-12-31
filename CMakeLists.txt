@@ -32,6 +32,7 @@ target_link_libraries(pet_core PUBLIC Threads::Threads)
 
 if(WIN32)
   target_link_libraries(pet_core PUBLIC ws2_32)
+  target_compile_definitions(pet_core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
 # JPEG-LS: CharLS (BSD-3) лежит в third_party, чтобы сборка не зависела от сети.
@@ -288,6 +289,12 @@ if(BUILD_TESTING)
   add_executable(coreg_accuracy_test core/tests/coreg_accuracy_test.cpp)
   target_link_libraries(coreg_accuracy_test PRIVATE pet_core)
   add_test(NAME coreg_accuracy_test COMMAND coreg_accuracy_test)
+
+  add_executable(multi_window_sync_test core/tests/multi_window_sync_test.cpp)
+  target_link_libraries(multi_window_sync_test PRIVATE pet_core)
+  target_compile_definitions(multi_window_sync_test PRIVATE
+    FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/core/tests/fixtures")
+  add_test(NAME multi_window_sync_test COMMAND multi_window_sync_test)
 
   add_executable(codec_test core/tests/codec_test.cpp)
   target_link_libraries(codec_test PRIVATE pet_core)

@@ -1479,7 +1479,9 @@ ScanGroupResult collectScanGroups(const fs::path& given, const std::string& path
     const fs::path base = fs::is_directory(given, baseCode) ? given : given.parent_path();
     for (const std::string& item : *explicitFiles) {
       fs::path path = fromUtf8(item);
-      if (!path.is_absolute() && !base.empty()) path = base / path;
+      if (!path.is_absolute() && !base.empty() && !fs::exists(path, baseCode)) {
+        path = base / path;
+      }
       files.push_back(std::move(path));
     }
   }
