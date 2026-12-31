@@ -31,6 +31,7 @@ struct Vol3dPanel {
   float clipMax[3] = {1.f, 1.f, 1.f};
   bool interacting = false;  // coarse quality while dragging
   bool scissorActive = false;
+  bool scissorKeepInside = false;
   bool lassoActive = false;
   bool lassoKeepInside = false;
   std::vector<POINT> lassoScreenPts;
@@ -53,7 +54,10 @@ struct Vol3dPanel {
   RECT clipRect{};
   RECT scissorRect{};
   RECT cutUndoRect{};
+  RECT cutRedoRect{};
   RECT cutResetRect{};
+  RECT ctTableRect{};
+  RECT ctBoneRect{};
   RECT skullStripRect{};
   RECT resetRect{};
   RECT statusRect{};
@@ -142,28 +146,87 @@ bool vol3dApplyMrSkullStrip(bool enable) {
   }
   std::string err;
   uploadVol3dCutMask(err);
+  g_vol3d.lightVolumeValid = false;
+  g_vol3d.lightVolumeHash = 0;
   g_vol3d.cinematicSpp = 0;
   g_vol3d.cinematicStateHash = 0;
   g_state.sliceDirty = true;
   return true;
 }
 
-void vol3dUndoCut() {
-  if (!g_vol3d.cutMask.undo()) return;
+void vol3dInvalidateAfterCutMaskChange() {
   std::string err;
   uploadVol3dCutMask(err);
-  g_vol3d.status = g_vol3d.cutMask.ops.empty()
-                       ? L"Объём восстановлен"
-                       : (L"Отменён срез · осталось: " + std::to_wstring(g_vol3d.cutMask.ops.size()));
+  g_vol3d.lightVolumeValid = false;
+  g_vol3d.lightVolumeHash = 0;
+  g_vol3d.cinematicSpp = 0;
+  g_vol3d.cinematicStateHash = 0;
   g_state.sliceDirty = true;
   if (g_state.window) InvalidateRect(g_state.window, nullptr, FALSE);
+}
+
+bool vol3dIsCtModality() {
+  return g_state.series.modality == "CT";
+}
+
+void vol3dApplyCtTableRemoval() {
+  if (!ensureVolume()) return;
+  vol3dEnsureCutMaskForVolume();
+  const pet::DicomSeries& series = g_state.series;
+  const double sx = series.columnSpacing > 0.0 ? series.columnSpacing : 1.0;
+  const double sy = series.pixelSpacing > 0.0 ? series.pixelSpacing : 1.0;
+  const double sz = sliceSpacingMm();
+  const pet::CtSculptResult res = pet::removeCtTable(
+      g_state.volumeVoxels.data(),
+      g_state.volumeWidth, g_state.volumeHeight, g_state.volumeDepth,
+      sx, sy, sz, g_vol3d.cutMask);
+  if (res.ok && res.removedVoxels > 0) {
+    g_vol3d.status = L"Стол удалён";
+    vol3dInvalidateAfterCutMaskChange();
+  } else {
+    g_vol3d.status = L"Стол не обнаружен";
+    if (g_state.window) InvalidateRect(g_state.window, nullptr, FALSE);
+  }
+}
+
+void vol3dApplyCtBoneRemoval() {
+  if (!ensureVolume()) return;
+  vol3dEnsureCutMaskForVolume();
+  const pet::DicomSeries& series = g_state.series;
+  const double sx = series.columnSpacing > 0.0 ? series.columnSpacing : 1.0;
+  const double sy = series.pixelSpacing > 0.0 ? series.pixelSpacing : 1.0;
+  const double sz = sliceSpacingMm();
+  const pet::CtSculptResult res = pet::removeCtBone(
+      g_state.volumeVoxels.data(),
+      g_state.volumeWidth, g_state.volumeHeight, g_state.volumeDepth,
+      sx, sy, sz, g_vol3d.cutMask);
+  if (res.ok && res.removedVoxels > 0) {
+    g_vol3d.status = L"Кости удалены";
+    vol3dInvalidateAfterCutMaskChange();
+  } else {
+    g_vol3d.status = L"Кости не обнаружены";
+    if (g_state.window) InvalidateRect(g_state.window, nullptr, FALSE);
+  }
+}
+
+void vol3dUndoCut() {
+  if (!g_vol3d.cutMask.undo()) return;
+  g_vol3d.status = !g_vol3d.cutMask.hasMaskEdits
+                       ? L"Объём восстановлен"
+                       : (L"Отменена обрезка · шагов: " + std::to_wstring(g_vol3d.cutMask.undoDepth()));
+  vol3dInvalidateAfterCutMaskChange();
+}
+
+void vol3dRedoCut() {
+  if (!g_vol3d.cutMask.redo()) return;
+  g_vol3d.status = L"Повторена обрезка · шагов: " + std::to_wstring(g_vol3d.cutMask.undoDepth());
+  vol3dInvalidateAfterCutMaskChange();
 }
 
 void vol3dClearCuts() {
   if (!g_vol3d.cutMask.clearAll()) return;
   g_vol3d.status = L"Весь объём восстановлен";
-  g_state.sliceDirty = true;
-  if (g_state.window) InvalidateRect(g_state.window, nullptr, FALSE);
+  vol3dInvalidateAfterCutMaskChange();
 }
 
 void vol3dApplyLassoCut(HWND window);

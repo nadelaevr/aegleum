@@ -68,6 +68,7 @@
 #include "volume_projection.hpp"
 #include "pet/vr_render.hpp"
 #include "pet/mr_skull_strip.hpp"
+#include "pet/ct_sculpt.hpp"
 #include "volume_grid.hpp"
 #include "fusion.hpp"
 #include "measurements.hpp"
@@ -14877,6 +14878,16 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         showCinematicQualityMenu();
         return 0;
       }
+      if (g_vol3d.visible &&
+          vol3dChromeHitId(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)) == 12) {
+        g_vol3d.scissorKeepInside = !g_vol3d.scissorKeepInside;
+        g_vol3d.scissorActive = true;
+        g_vol3d.status = g_vol3d.scissorKeepInside
+                             ? L"3D-ножницы: режим «Оставить внутри»"
+                             : L"3D-ножницы: режим «Вырезать внутри»";
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+      }
       SetCapture(window);
       g_navDragging = true;
       g_rbuttonZoom = true;
@@ -15265,7 +15276,9 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
       }
       if (g_vol3d.visible && g_vol3d.scissorActive) {
         g_vol3d.lassoActive = true;
-        g_vol3d.lassoKeepInside = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool modInvert = ((GetKeyState(VK_SHIFT) & 0x8000) != 0) ||
+                               ((GetKeyState(VK_MENU) & 0x8000) != 0);
+        g_vol3d.lassoKeepInside = g_vol3d.scissorKeepInside ? !modInvert : modInvert;
         g_vol3d.lassoScreenPts.clear();
         g_vol3d.lassoScreenPts.push_back(POINT{x, y});
         SetCapture(window);
@@ -16129,7 +16142,8 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
           return 0;
         case 'Z':
           if (g_vol3d.visible && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
-            vol3dUndoCut();
+            if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) vol3dRedoCut();
+            else vol3dUndoCut();
             return 0;
           }
           performAction(kActionZoom);
@@ -16149,6 +16163,10 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
           performAction(kActionCursor3d);
           return 0;
         case 'Y':
+          if (g_vol3d.visible && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+            vol3dRedoCut();
+            return 0;
+          }
           performAction(kActionSync);
           return 0;
         case 'K':

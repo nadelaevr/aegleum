@@ -162,6 +162,14 @@ if(BUILD_TESTING)
   target_link_libraries(vessel_track_test PRIVATE pet_core)
   add_test(NAME vessel_track_test COMMAND vessel_track_test)
 
+  add_executable(ct_sculpt_test core/tests/ct_sculpt_test.cpp)
+  target_link_libraries(ct_sculpt_test PRIVATE pet_core)
+  add_test(NAME ct_sculpt_test COMMAND ct_sculpt_test)
+
+  add_executable(vessel_stenosis_test core/tests/vessel_stenosis_test.cpp)
+  target_link_libraries(vessel_stenosis_test PRIVATE pet_core)
+  add_test(NAME vessel_stenosis_test COMMAND vessel_stenosis_test)
+
   add_executable(vr_render_test core/tests/vr_render_test.cpp)
   target_link_libraries(vr_render_test PRIVATE pet_core)
   add_test(NAME vr_render_test COMMAND vr_render_test)

@@ -28,6 +28,7 @@
 
 #include "pet/cpr_math.hpp"
 #include "pet/vessel_track.hpp"
+#include "pet/vessel_stenosis.hpp"
 
 namespace mpr3d {
 
@@ -232,7 +233,7 @@ struct State {
   POINT hover{};  // последняя позиция мыши без кнопки: резиновая нить и визир
   bool hoverValid = false;
   RECT dockBounds{};
-  RECT dockBtn[14]{};
+  RECT dockBtn[15]{};
   int dockHover = -1;
   // Криволинейная реконструкция вдоль кривой. Два классических режима:
   // 0 — выпрямленный (Straightened): кривая вертикально по центру кадра;
@@ -269,6 +270,11 @@ struct State {
   bool cprGuide = true;     // пунктир кривой поверх изогнутого CPR (клавиша K)
   bool cprFlipped = false;  // ручной переворот выпрямленного CPR (клавиша V; по умолчанию голова сверху)
   bool cprAnatomy = false;  // Q / F3: синхронная панель анатомии справа от CPR
+  bool cprStenosisVisible = false;
+  unsigned cprStenosisEpoch = 0;
+  pet::VesselStenosisResult cprStenosis;
+  RECT cprStenosisRect{};
+  RECT cprStenosisPlotRect{};
   bool cprCursorLocked = false;  // фиксация 3D-курсора кликом при открытой панели анатомии
   bool cprCursorValid = false;
   V3 cprCursorMm{};
@@ -3416,6 +3422,7 @@ inline void finishCprCurve(bool keepAutoTrack = false) {
   g.cprPanX = 0.0;
   g.cprPanY = 0.0;
   g.cprVisible = true;
+  if (keepAutoTrack) g.cprStenosisVisible = true;
   cprResetView();
   cprInitCursorDefault(false);
   ++g.cprEpoch;
@@ -3543,11 +3550,218 @@ inline bool mprDockHit(int x, int y) {
 
 inline int mprDockHitId(int x, int y) {
   if (!mprDockHit(x, y)) return -1;
-  for (int i = 0; i < 14; ++i) {
+  for (int i = 0; i < 15; ++i) {
     const RECT& r = g.dockBtn[i];
     if (r.right > r.left && x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
   }
   return -1;
+}
+
+inline void ensureCprStenosis() {
+  if (!g.cprVisible || g.cprCurve.size() < 2 || g.cprLengthMm < 1.0 || g.voxels.empty()) {
+    g.cprStenosis = pet::VesselStenosisResult{};
+    g.cprStenosisEpoch = 0;
+    return;
+  }
+  if (g.cprStenosisEpoch == g.cprEpoch && g.cprStenosis.ok) return;
+  std::vector<std::array<double, 3>> pts;
+  pts.reserve(g.cprCurve.size());
+  for (const V3& p : g.cprCurve) pts.push_back({p.x, p.y, p.z});
+  g.cprStenosis = pet::analyzeVesselStenosisVoxelMm(
+      g.voxels.data(), g.nx, g.ny, g.nz, g.sx, g.sy, g.sz, g.slope, g.intercept, pts);
+  g.cprStenosisEpoch = g.cprEpoch;
+}
+
+inline void cprJumpToStenosisX(int x) {
+  if (!g.cprVisible || g.cprLengthMm <= 0.0) return;
+  const RECT& pr = g.cprStenosisPlotRect;
+  const int pw = static_cast<int>(pr.right - pr.left);
+  if (pw <= 1) return;
+  const double frac = std::clamp(static_cast<double>(x - pr.left) / static_cast<double>(pw), 0.0, 1.0);
+  const double sMm = frac * g.cprLengthMm;
+  V3 pt, tan, fn, fb;
+  cprSampleAt(sMm, pt, tan, fn, fb);
+  if (!g.cprAnatomy) {
+    g.cprAnatomy = true;
+    cprFitView();
+  }
+  g.cprCursorLocked = true;
+  cprSetCursorFromPoint(pt, sMm, 0.0, true);
+  g.dirty = true;
+}
+
+inline void drawCprStenosisCard(HDC mem, const RECT& client) {
+  g.cprStenosisRect = RECT{};
+  g.cprStenosisPlotRect = RECT{};
+  if (!g.cprVisible || !g.cprStenosisVisible || g.cprLengthMm <= 0.0) return;
+  ensureCprStenosis();
+
+  const int width = static_cast<int>(client.right - client.left);
+  const int height = static_cast<int>(client.bottom - client.top);
+  if (width < 300 || height < 200) return;
+
+  const int cardW = std::min(450, std::max(260, width - 28));
+  const int cardH = 122;
+  const int dockTop = (g.dockBounds.top > 0) ? static_cast<int>(g.dockBounds.top) : (height - 56);
+  const int cardBottom = std::max(cardH + 12, dockTop - 10);
+  const int cardTop = cardBottom - cardH;
+  const int cardLeft = 14;
+  const int cardRight = cardLeft + cardW;
+  g.cprStenosisRect = RECT{cardLeft, cardTop, cardRight, cardBottom};
+
+  ui_tokens::drawRoundedBox(mem, g.cprStenosisRect, 10, ui_tokens::kSurfaceDock,
+                            ui_tokens::kBorderHairline, 1);
+
+  static HFONT hdrFont = CreateFontW(-11, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                     CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+  static HFONT axisFont = CreateFontW(-10, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+  HGDIOBJ oldFont = SelectObject(mem, hdrFont);
+  SetBkMode(mem, TRANSPARENT);
+
+  RECT hdrRect{cardLeft + 10, cardTop + 5, cardRight - 10, cardTop + 23};
+  if (!g.cprStenosis.ok || g.cprStenosis.stations.size() < 2) {
+    SetTextColor(mem, ui_tokens::kTextSecondary);
+    const wchar_t* msg = L"Профиль просвета: контрастный сосуд не найден";
+    DrawTextW(mem, msg, -1, &hdrRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SelectObject(mem, oldFont);
+    return;
+  }
+
+  wchar_t readout[192];
+  swprintf(readout, 192, L"NASCET %d%% · Площадь %d%% · MLD %.1f мм (ref %.1f мм) · MLA %.1f мм²",
+           static_cast<int>(std::lround(g.cprStenosis.nascetDiameterPct)),
+           static_cast<int>(std::lround(g.cprStenosis.areaStenosisPct)),
+           g.cprStenosis.minDiameterMm, g.cprStenosis.refDiameterMm, g.cprStenosis.minAreaMm2);
+  SetTextColor(mem, ui_tokens::kTextPrimary);
+  DrawTextW(mem, readout, -1, &hdrRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+  RECT plot{cardLeft + 34, cardTop + 26, cardRight - 12, cardBottom - 18};
+  g.cprStenosisPlotRect = plot;
+  const int pw = static_cast<int>(plot.right - plot.left);
+  const int ph = static_cast<int>(plot.bottom - plot.top);
+  if (pw < 40 || ph < 24) {
+    SelectObject(mem, oldFont);
+    return;
+  }
+
+  ui_tokens::drawRoundedBox(mem, plot, 6, RGB(14, 18, 26), RGB(40, 48, 62), 1);
+
+  double maxD = std::max(4.0, g.cprStenosis.refDiameterMm * 1.25);
+  for (const auto& st : g.cprStenosis.stations) {
+    if (st.valid && st.equivDiameterMm > maxD) maxD = st.equivDiameterMm * 1.15;
+  }
+  maxD = std::ceil(maxD);
+
+  auto xForS = [&](double sMm) -> int {
+    const double t = g.cprLengthMm > 1e-6 ? std::clamp(sMm / g.cprLengthMm, 0.0, 1.0) : 0.0;
+    return plot.left + 2 + static_cast<int>(std::lround(t * (pw - 4)));
+  };
+  auto yForD = [&](double dMm) -> int {
+    const double t = std::clamp(dMm / maxD, 0.0, 1.0);
+    return plot.bottom - 2 - static_cast<int>(std::lround(t * (ph - 4)));
+  };
+
+  // Horizontal subtle grid line at 50% maxD
+  {
+    HPEN gp = CreatePen(PS_SOLID, 1, RGB(30, 38, 50));
+    HGDIOBJ op = SelectObject(mem, gp);
+    const int ym = yForD(maxD * 0.5);
+    MoveToEx(mem, plot.left + 1, ym, nullptr);
+    LineTo(mem, plot.right - 1, ym);
+    SelectObject(mem, op);
+    DeleteObject(gp);
+  }
+
+  // Reference diameter dashed line (D_ref)
+  if (g.cprStenosis.refDiameterMm > 0.1) {
+    const int yRef = yForD(g.cprStenosis.refDiameterMm);
+    HPEN rp = CreatePen(PS_DOT, 1, RGB(74, 222, 128));
+    HGDIOBJ op = SelectObject(mem, rp);
+    MoveToEx(mem, plot.left + 2, yRef, nullptr);
+    LineTo(mem, plot.right - 2, yRef);
+    SelectObject(mem, op);
+    DeleteObject(rp);
+  }
+
+  // Diameter curve D(s) in cyan #48B6EE
+  {
+    HPEN cp = CreatePen(PS_SOLID, 2, RGB(72, 182, 238));
+    HGDIOBJ op = SelectObject(mem, cp);
+    bool started = false;
+    for (const auto& st : g.cprStenosis.stations) {
+      if (!st.valid) { started = false; continue; }
+      const int px = xForS(st.sMm);
+      const int py = yForD(st.equivDiameterMm);
+      if (!started) {
+        MoveToEx(mem, px, py, nullptr);
+        started = true;
+      } else {
+        LineTo(mem, px, py);
+      }
+    }
+    SelectObject(mem, op);
+    DeleteObject(cp);
+  }
+
+  // Highlighted MLD marker ("min")
+  if (g.cprStenosis.minStationIdx >= 0 &&
+      g.cprStenosis.minStationIdx < static_cast<int>(g.cprStenosis.stations.size())) {
+    const auto& mst = g.cprStenosis.stations[static_cast<std::size_t>(g.cprStenosis.minStationIdx)];
+    const int mx = xForS(mst.sMm);
+    const int my = yForD(mst.equivDiameterMm);
+    HPEN mp = CreatePen(PS_SOLID, 1, RGB(251, 146, 60));
+    HGDIOBJ op = SelectObject(mem, mp);
+    MoveToEx(mem, mx, plot.top + 2, nullptr);
+    LineTo(mem, mx, plot.bottom - 2);
+    SelectObject(mem, op);
+    DeleteObject(mp);
+
+    HBRUSH mb = CreateSolidBrush(RGB(251, 146, 60));
+    HGDIOBJ ob = SelectObject(mem, mb);
+    HGDIOBJ onp = SelectObject(mem, GetStockObject(NULL_PEN));
+    Ellipse(mem, mx - 3, my - 3, mx + 4, my + 4);
+    SelectObject(mem, onp);
+    SelectObject(mem, ob);
+    DeleteObject(mb);
+
+    SelectObject(mem, axisFont);
+    SetTextColor(mem, RGB(251, 146, 60));
+    RECT ml{std::min<int>(mx + 3, plot.right - 26), plot.top + 2, plot.right - 2, plot.top + 14};
+    DrawTextW(mem, L"min", -1, &ml, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+  }
+
+  // Current cross-section position s marker (cyan #48B6EE)
+  if (g.cprCursorValid) {
+    const int cx = xForS(g.cprCursorS);
+    HPEN sp = CreatePen(PS_SOLID, 2, RGB(72, 182, 238));
+    HGDIOBJ op = SelectObject(mem, sp);
+    MoveToEx(mem, cx, plot.top + 1, nullptr);
+    LineTo(mem, cx, plot.bottom - 1);
+    SelectObject(mem, op);
+    DeleteObject(sp);
+  }
+
+  // Axis labels
+  SelectObject(mem, axisFont);
+  SetTextColor(mem, ui_tokens::kTextSecondary);
+  wchar_t yTopLbl[16];
+  swprintf(yTopLbl, 16, L"%.0f", maxD);
+  RECT yTopR{cardLeft + 4, plot.top - 2, plot.left - 4, plot.top + 12};
+  DrawTextW(mem, yTopLbl, -1, &yTopR, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+  RECT yBotR{cardLeft + 4, plot.bottom - 12, plot.left - 4, plot.bottom + 2};
+  DrawTextW(mem, L"0", -1, &yBotR, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+  RECT xLeftR{plot.left, plot.bottom + 1, plot.left + 44, cardBottom - 2};
+  DrawTextW(mem, L"0 мм", -1, &xLeftR, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+  wchar_t xRightLbl[24];
+  swprintf(xRightLbl, 24, L"%.0f мм", g.cprLengthMm);
+  RECT xRightR{plot.right - 60, plot.bottom + 1, plot.right, cardBottom - 2};
+  DrawTextW(mem, xRightLbl, -1, &xRightR, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+
+  SelectObject(mem, oldFont);
 }
 
 inline void drawMprDock(HDC mem, const RECT& client) {
@@ -3612,11 +3826,12 @@ inline void drawMprDock(HDC mem, const RECT& client) {
   constexpr int kSlabW = 54;
   constexpr int kDockH = 40;
   constexpr int kPadX = 12;
-  // 5 nav + div + slab + 2 view + div + 4 tools + div + 2 utility
+  const bool hasStenosisBtn = g.cprVisible && g.cprLengthMm > 0.0;
+  // 5 nav + div + slab + 2 view + div + 4 (or 5 in CPR) tools + div + 2 utility
   const int contentW =
       (5 * kBtnW + 4 * 3) + 9 +
       (kSlabW + 3 + 2 * kBtnW + 3) + 9 +
-      (4 * kBtnW + 3 * 3) + 9 +
+      (4 * kBtnW + 3 * 3) + (hasStenosisBtn ? (3 + kBtnW) : 0) + 9 +
       (2 * kBtnW + 3);
   const int dockW = std::min(width - 24, contentW + kPadX * 2);
   const int dockBottom = std::max(kDockH + 8, height - 16);
@@ -3849,7 +4064,20 @@ inline void drawMprDock(HDC mem, const RECT& client) {
     SelectObject(mem, op);
     SelectObject(mem, ob);
     DeleteObject(nb);
+    x += kBtnW + (hasStenosisBtn ? 3 : 9);
+  }
+  // 14. Профиль просвета и стеноз (NASCET) — в режиме CPR
+  if (hasStenosisBtn) {
+    const COLORREF ic = frame(14, x, kBtnW, g.cprStenosisVisible);
+    const int cx = x + kBtnW / 2, cy = by + kBtnH / 2;
+    line(cx - 8, cy + 5, cx + 8, cy + 5, ic, 1);
+    line(cx - 7, cy - 3, cx - 2, cy - 3, ic, 2);
+    line(cx - 2, cy - 3, cx, cy + 2, ic, 2);
+    line(cx, cy + 2, cx + 3, cy - 4, ic, 2);
+    line(cx + 3, cy - 4, cx + 7, cy - 4, ic, 2);
     x += kBtnW + 9;
+  } else {
+    g.dockBtn[14] = RECT{};
   }
   divider(x);
 
@@ -3895,8 +4123,8 @@ inline void drawMprDock(HDC mem, const RECT& client) {
   }
 
   // Upward-opening tooltip above hovered button
-  if (g.dockHover >= 0 && g.dockHover < 14) {
-    static const wchar_t* kTips[14] = {
+  if (g.dockHover >= 0 && g.dockHover < 15) {
+    static const wchar_t* kTips[15] = {
         L"Навигация и перекрестие",
         L"Вращение осей (R)",
         L"Крен (T)",
@@ -3911,6 +4139,7 @@ inline void drawMprDock(HDC mem, const RECT& client) {
         L"Автотрекинг артерии (КТ-АГ: клики по сосуду, Enter / 2×клик → CPR)",
         L"Меню 3D MPR (ПКМ)",
         L"Сбросить вид и оси",
+        L"Профиль просвета и стеноз (NASCET)",
     };
     const wchar_t* tip = kTips[g.dockHover];
     const RECT& hr = g.dockBtn[g.dockHover];
@@ -4081,6 +4310,7 @@ inline void drawWindow(HDC mem, const RECT& client) {
       TextOutW(mem, 8, client.bottom - 20, line, static_cast<int>(wcslen(line)));
     }
     drawMprDock(mem, client);
+    drawCprStenosisCard(mem, client);
     return;
   }
   for (int i = 0; i < 3; ++i) blitPlane(mem, i);
@@ -4592,6 +4822,7 @@ inline void showMenu(HWND window, int x, int y) {
                 g.cprAnatomy ? L"CPR: панель анатомии — скрыть (Q / F3)"
                              : L"CPR: панель анатомии и 3D-курсор (Q / F3)");
     AppendMenuW(menu, MF_STRING, 23, L"CPR: перевернуть ориентацию (V)");
+    AppendMenuW(menu, MF_STRING, 25, g.cprStenosisVisible ? L"CPR: профиль просвета и стеноз (NASCET) — скрыть" : L"CPR: профиль просвета и стеноз (NASCET)");
   }
   AppendMenuW(menu, MF_STRING, 17, L"Стереть измерения");
   AppendMenuW(menu, MF_STRING, 18, L"Порог VOI: −5 %   ( [ )");
@@ -4635,6 +4866,10 @@ inline void showMenu(HWND window, int x, int y) {
     g.cprCursorLocked = false;
     if (g.cprAnatomy && !g.cprCursorValid) cprInitCursorDefault(true);
     cprFitView();
+  }
+  if (cmd == 25 && g.cprVisible && g.cprLengthMm > 0.0) {
+    g.cprStenosisVisible = !g.cprStenosisVisible;
+    if (g.cprStenosisVisible) ensureCprStenosis();
   }
   if (cmd == 23) {
     g.cprFlipped = !g.cprFlipped;
@@ -4747,6 +4982,12 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
               break;
             case 12: showMenu(window, x, std::max(10, static_cast<int>(g.dockBounds.top) - 10)); return 0;
             case 13: resetScene(); g.dirty = true; break;
+            case 14:
+              if (g.cprVisible && g.cprLengthMm > 0.0) {
+                g.cprStenosisVisible = !g.cprStenosisVisible;
+                if (g.cprStenosisVisible) ensureCprStenosis();
+              }
+              break;
             default: break;
           }
           InvalidateRect(window, nullptr, FALSE);
@@ -4754,6 +4995,16 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         return 0;
       }
       if (g.cprVisible) {
+        if (message == WM_LBUTTONDOWN && g.cprStenosisVisible && g.cprStenosis.ok &&
+            g.cprStenosisPlotRect.right > g.cprStenosisPlotRect.left &&
+            x >= g.cprStenosisPlotRect.left && x <= g.cprStenosisPlotRect.right &&
+            y >= g.cprStenosisPlotRect.top && y <= g.cprStenosisPlotRect.bottom) {
+          cprJumpToStenosisX(x);
+          g.drag = 19;
+          SetCapture(window);
+          InvalidateRect(window, nullptr, FALSE);
+          return 0;
+        }
         const int refIdx = hitCprRefPanel(x, y);
         const bool shift = GetKeyState(VK_SHIFT) < 0;
         const bool ctrl = GetKeyState(VK_CONTROL) < 0;
@@ -5049,6 +5300,11 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
       }
       const int dx = x - g.last.x;
       const int dy = y - g.last.y;
+      if (g.drag == 19) {
+        cprJumpToStenosisX(x);
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+      }
       if (g.drag == 11) {
         if (std::abs(x - g.press.x) > 3 || std::abs(y - g.press.y) > 3) g.moved = true;
         // CPR: выпрямленный — сдвиг вдоль кривой, изогнутый — панорама кадра.
@@ -5312,6 +5568,12 @@ inline LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
           g.cprDrafting = false;
           g.tool = 0;
         }
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+      }
+      if (g.drag == 19) {
+        g.drag = 0;
+        ReleaseCapture();
         InvalidateRect(window, nullptr, FALSE);
         return 0;
       }
@@ -5877,6 +6139,9 @@ inline bool open(HWND parent) {
   g.cprVisible = false;
   g.cprFlipped = false;
   g.cprAnatomy = false;
+  g.cprStenosisVisible = false;
+  g.cprStenosisEpoch = 0;
+  g.cprStenosis = pet::VesselStenosisResult{};
   g.cprCursorLocked = false;
   g.cprCursorValid = false;
   g.cprProjHeavyOverlap = false;

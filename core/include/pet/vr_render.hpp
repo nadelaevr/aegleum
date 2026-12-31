@@ -318,27 +318,102 @@ inline void rasterizeCutPolygon(const std::vector<VrCutPoint>& poly, int gridW, 
   }
 }
 
-// 3D R8 cut mask (255 = visible, 0 = cut out) with unlimited Undo/Reset via ops stack.
+// 3D R8 cut mask (255 = visible, 0 = cut out) with multi-step RLE Undo/Redo (up to 16 steps).
 // Downsamples axes > 256 by 2x (max ~256x256x364 = 24 MB) for <5 ms CPU bake and <3 ms GPU upload.
+struct VrCutMaskSnapshot {
+  // Each uint32 packs bit 31 = non-zero flag (1 => 255, 0 => 0) and bits 0..30 = run length.
+  std::vector<std::uint32_t> runs;
+  bool hasData = false;
+  bool hasMaskEdits = false;
+};
+
 struct VrCutMask {
+  static constexpr std::size_t kMaxHistory = 16;
+
   int volW = 0, volH = 0, volD = 0;
   int maskW = 0, maskH = 0, maskD = 0;
   std::vector<std::uint8_t> data;
   std::vector<std::uint8_t> baseMask;  // optional anatomical mask (e.g. MR skull-strip)
   bool baseMaskActive = false;
+  bool hasMaskEdits = false;
   std::vector<VrCutOp> ops;
+  std::vector<VrCutMaskSnapshot> undoStack;
+  std::vector<VrCutMaskSnapshot> redoStack;
   std::uint64_t revision = 0;
 
+  std::size_t totalVoxels() const {
+    return static_cast<std::size_t>(std::max(maskW, 0)) *
+           static_cast<std::size_t>(std::max(maskH, 0)) *
+           static_cast<std::size_t>(std::max(maskD, 0));
+  }
+
   bool active() const {
-    return !data.empty() && (!ops.empty() || (baseMaskActive && baseMask.size() == data.size()));
+    return !data.empty() &&
+           (hasMaskEdits || !ops.empty() || (baseMaskActive && baseMask.size() == data.size()));
   }
 
   bool hasBaseMask() const {
-    const std::size_t total =
-        static_cast<std::size_t>(std::max(maskW, 0)) *
-        static_cast<std::size_t>(std::max(maskH, 0)) *
-        static_cast<std::size_t>(std::max(maskD, 0));
+    const std::size_t total = totalVoxels();
     return total > 0 && baseMask.size() == total;
+  }
+
+  bool canUndo() const { return !undoStack.empty(); }
+  bool canRedo() const { return !redoStack.empty(); }
+  std::size_t undoDepth() const { return undoStack.size(); }
+  std::size_t redoDepth() const { return redoStack.size(); }
+
+  static VrCutMaskSnapshot encodeSnapshot(const std::vector<std::uint8_t>& buf, bool edits) {
+    VrCutMaskSnapshot snap;
+    snap.hasMaskEdits = edits;
+    if (buf.empty()) {
+      snap.hasData = false;
+      return snap;
+    }
+    snap.hasData = true;
+    constexpr std::uint32_t kMaxRun = 0x7FFFFFFFu;
+    std::size_t i = 0;
+    const std::size_t n = buf.size();
+    while (i < n) {
+      const std::uint32_t bit = (buf[i] != 0) ? 0x80000000u : 0u;
+      std::uint32_t run = 1;
+      ++i;
+      while (i < n && ((buf[i] != 0) ? 0x80000000u : 0u) == bit && run < kMaxRun) {
+        ++run;
+        ++i;
+      }
+      snap.runs.push_back(bit | run);
+    }
+    return snap;
+  }
+
+  static void decodeSnapshot(const VrCutMaskSnapshot& snap, std::size_t expectedTotal,
+                             std::vector<std::uint8_t>& outBuf, bool& outEdits) {
+    outEdits = snap.hasMaskEdits;
+    if (!snap.hasData || expectedTotal == 0) {
+      outBuf.clear();
+      return;
+    }
+    outBuf.assign(expectedTotal, 255);
+    std::size_t pos = 0;
+    for (std::uint32_t packed : snap.runs) {
+      const std::uint8_t val = (packed & 0x80000000u) ? 255 : 0;
+      const std::uint32_t run = packed & 0x7FFFFFFFu;
+      const std::size_t end = std::min(expectedTotal, pos + static_cast<std::size_t>(run));
+      if (val == 0 && end > pos) {
+        std::fill(outBuf.begin() + static_cast<std::ptrdiff_t>(pos),
+                  outBuf.begin() + static_cast<std::ptrdiff_t>(end), std::uint8_t{0});
+      }
+      pos = end;
+      if (pos >= expectedTotal) break;
+    }
+  }
+
+  void pushUndoSnapshot() {
+    undoStack.push_back(encodeSnapshot(data, hasMaskEdits));
+    if (undoStack.size() > kMaxHistory) {
+      undoStack.erase(undoStack.begin());
+    }
+    redoStack.clear();
   }
 
   void resetForVolume(int w, int h, int d) {
@@ -349,18 +424,25 @@ struct VrCutMask {
     maskH = (h > 256) ? (h + 1) / 2 : std::max(h, 0);
     maskD = (d > 384) ? (d + 1) / 2 : std::max(d, 0);
     ops.clear();
+    undoStack.clear();
+    redoStack.clear();
     baseMask.clear();
     baseMaskActive = false;
+    hasMaskEdits = false;
     data.clear();
     ++revision;
   }
 
   void ensureAllocated() {
-    if (maskW <= 0 || maskH <= 0 || maskD <= 0) return;
-    const std::size_t total =
-        static_cast<std::size_t>(maskW) * static_cast<std::size_t>(maskH) *
-        static_cast<std::size_t>(maskD);
-    if (data.size() != total) data.assign(total, 255);
+    const std::size_t total = totalVoxels();
+    if (total == 0) return;
+    if (data.size() != total) {
+      if (baseMaskActive && baseMask.size() == total) {
+        data = baseMask;
+      } else {
+        data.assign(total, 255);
+      }
+    }
   }
 
   void applyOpToData(const VrCutOp& op) {
@@ -438,13 +520,11 @@ struct VrCutMask {
   }
 
   void rebuild() {
-    const std::size_t total =
-        static_cast<std::size_t>(std::max(maskW, 0)) *
-        static_cast<std::size_t>(std::max(maskH, 0)) *
-        static_cast<std::size_t>(std::max(maskD, 0));
+    const std::size_t total = totalVoxels();
     const bool useBase = baseMaskActive && total > 0 && baseMask.size() == total;
     if (!useBase && ops.empty()) {
       data.clear();
+      hasMaskEdits = false;
       ++revision;
       return;
     }
@@ -454,17 +534,17 @@ struct VrCutMask {
       data.assign(total, 255);
     }
     for (const auto& op : ops) applyOpToData(op);
+    hasMaskEdits = !ops.empty();
     ++revision;
   }
 
   void setBaseMask(std::vector<std::uint8_t> mask, bool activate = true) {
-    const std::size_t total =
-        static_cast<std::size_t>(std::max(maskW, 0)) *
-        static_cast<std::size_t>(std::max(maskH, 0)) *
-        static_cast<std::size_t>(std::max(maskD, 0));
+    const std::size_t total = totalVoxels();
     if (total == 0 || mask.size() != total) return;
     baseMask = std::move(mask);
     baseMaskActive = activate;
+    undoStack.clear();
+    redoStack.clear();
     rebuild();
   }
 
@@ -472,28 +552,61 @@ struct VrCutMask {
     if (!hasBaseMask() && activate) return false;
     if (baseMaskActive == activate) return false;
     baseMaskActive = activate;
+    undoStack.clear();
+    redoStack.clear();
     rebuild();
     return true;
   }
 
   void pushCut(VrCutOp op) {
     if (!op.proj.valid || op.polygon.size() < 3) return;
+    pushUndoSnapshot();
+    ensureAllocated();
     applyOpToData(op);
     ops.push_back(std::move(op));
+    hasMaskEdits = true;
     ++revision;
   }
 
   bool undo() {
-    if (ops.empty()) return false;
-    ops.pop_back();
-    rebuild();
+    if (undoStack.empty()) return false;
+    redoStack.push_back(encodeSnapshot(data, hasMaskEdits));
+    if (redoStack.size() > kMaxHistory) {
+      redoStack.erase(redoStack.begin());
+    }
+    const VrCutMaskSnapshot prev = std::move(undoStack.back());
+    undoStack.pop_back();
+    decodeSnapshot(prev, totalVoxels(), data, hasMaskEdits);
+    if (!ops.empty()) ops.pop_back();
+    ++revision;
+    return true;
+  }
+
+  bool redo() {
+    if (redoStack.empty()) return false;
+    undoStack.push_back(encodeSnapshot(data, hasMaskEdits));
+    if (undoStack.size() > kMaxHistory) {
+      undoStack.erase(undoStack.begin());
+    }
+    const VrCutMaskSnapshot next = std::move(redoStack.back());
+    redoStack.pop_back();
+    decodeSnapshot(next, totalVoxels(), data, hasMaskEdits);
+    ++revision;
     return true;
   }
 
   bool clearAll() {
-    if (ops.empty()) return false;
+    if (!hasMaskEdits && ops.empty()) return false;
+    pushUndoSnapshot();
     ops.clear();
-    rebuild();
+    hasMaskEdits = false;
+    const std::size_t total = totalVoxels();
+    if (baseMaskActive && total > 0 && baseMask.size() == total) {
+      data = baseMask;
+    } else {
+      data.clear();
+    }
+    ++revision;
     return true;
   }
 };

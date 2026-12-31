@@ -20,6 +20,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
   constexpr int kDockH = 42;
   constexpr int kPadX = 12;
   const bool hasSkullStrip = vol3dIsMrLikeModality();
+  const bool hasCtSculpt = vol3dIsCtModality();
   // Exact width of all buttons + group dividers + horizontal padding
   const int contentW =
       (4 * kBtnW + 3 * 3) + 9 +          // PET / MIP / VR / Cinematic
@@ -27,7 +28,8 @@ void drawVol3dPanel(HDC dc, int width, int height) {
       kBtnW + 9 +                        // Rotate R
       (3 * kBtnW + 2 * 3) + 9 +          // Front / Side / Top
       (2 * kBtnW + 1 * 3) + 9 +          // Spin / Clip
-      (3 * kBtnW + 2 * 3) +              // Scissor / Undo / ResetCuts
+      (4 * kBtnW + 3 * 3) +              // Scissor / Undo / Redo / ResetCuts
+      (hasCtSculpt ? (2 * (3 + kBtnW)) : 0) +  // CT Table / CTA Bone removal
       (hasSkullStrip ? (3 + kBtnW) : 0) + 9 +  // Skull-strip (MR)
       (g_vol3d.mode == 3 ? (52 + 9) : 0) +  // Cinematic quality (LQ/MQ/HQ)
       kBtnW;                             // Reset view
@@ -362,7 +364,7 @@ void drawVol3dPanel(HDC dc, int width, int height) {
   }
   x += 6;
   divider(x);
-  // 12. 3D-ножницы (скальпель): скрещённые лезвия + два кольца ручек.
+  // 12. 3D-ножницы (скальпель): скрещённые лезвия + два кольца ручек (+ индикатор режима «Оставить внутри»).
   {
     const COLORREF icon = frame(g_vol3d.scissorRect, 12, x, kBtnW, g_vol3d.scissorActive);
     RECT& r = g_vol3d.scissorRect;
@@ -371,13 +373,16 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     ellipse(cx + 2, cy + 2, cx + 8, cy + 8, CLR_INVALID, icon, 2);
     line(cx - 4, cy + 2, cx + 6, cy - 8, icon, 2);
     line(cx + 4, cy + 2, cx - 6, cy - 8, icon, 2);
+    if (g_vol3d.scissorKeepInside) {
+      ellipse(r.right - 7, r.top + 3, r.right - 2, r.top + 8, RGB(251, 191, 36), CLR_INVALID);
+    }
     x = r.right + 3;
   }
-  // 13. Отменить последний срез (Ctrl+Z).
+  // 13. Отменить обрезку (Ctrl+Z).
   {
-    const bool hasCuts = !g_vol3d.cutMask.ops.empty();
+    const bool canUndo = g_vol3d.cutMask.canUndo();
     const COLORREF baseIcon = frame(g_vol3d.cutUndoRect, 13, x, kBtnW, false);
-    const COLORREF icon = hasCuts ? baseIcon : RGB(95, 108, 128);
+    const COLORREF icon = canUndo ? baseIcon : RGB(95, 108, 128);
     RECT& r = g_vol3d.cutUndoRect;
     const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
     line(cx - 6, cy - 2, cx + 4, cy - 2, icon, 2);
@@ -388,17 +393,63 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     line(cx - 6, cy - 2, cx - 2, cy + 2, icon, 2);
     x = r.right + 3;
   }
-  // 14. Восстановить весь объём (сбросить маску ножниц).
+  // 18. Повторить обрезку (Ctrl+Y).
   {
-    const bool hasCuts = !g_vol3d.cutMask.ops.empty();
+    const bool canRedo = g_vol3d.cutMask.canRedo();
+    const COLORREF baseIcon = frame(g_vol3d.cutRedoRect, 18, x, kBtnW, false);
+    const COLORREF icon = canRedo ? baseIcon : RGB(95, 108, 128);
+    RECT& r = g_vol3d.cutRedoRect;
+    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    line(cx + 6, cy - 2, cx - 4, cy - 2, icon, 2);
+    line(cx - 4, cy - 2, cx - 7, cy + 2, icon, 2);
+    line(cx - 7, cy + 2, cx - 3, cy + 6, icon, 2);
+    line(cx - 3, cy + 6, cx + 3, cy + 6, icon, 2);
+    line(cx + 6, cy - 2, cx + 2, cy - 6, icon, 2);
+    line(cx + 6, cy - 2, cx + 2, cy + 2, icon, 2);
+    x = r.right + 3;
+  }
+  // 14. Восстановить весь объём (сбросить маску обрезки).
+  {
+    const bool hasCuts = g_vol3d.cutMask.hasMaskEdits || !g_vol3d.cutMask.ops.empty();
     const COLORREF baseIcon = frame(g_vol3d.cutResetRect, 14, x, kBtnW, false);
     const COLORREF icon = hasCuts ? baseIcon : RGB(95, 108, 128);
     RECT& r = g_vol3d.cutResetRect;
     cube((r.left + r.right) / 2, (r.top + r.bottom) / 2 + 1, 0, false, icon);
     x = r.right + 3;
   }
+  // 19–20. Удалить стол КТ и удалить кости (КТ-АГ) — только для КТ.
+  if (hasCtSculpt) {
+    // 19. Удалить стол КТ: дуга стола с зачёркиванием.
+    {
+      const COLORREF icon = frame(g_vol3d.ctTableRect, 19, x, kBtnW, false);
+      RECT& r = g_vol3d.ctTableRect;
+      const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+      ellipse(cx - 6, cy - 7, cx + 6, cy + 1, CLR_INVALID, icon, 2);
+      line(cx - 9, cy + 4, cx + 9, cy + 4, icon, 2);
+      line(cx - 6, cy + 4, cx - 8, cy + 8, icon, 2);
+      line(cx + 6, cy + 4, cx + 8, cy + 8, icon, 2);
+      line(cx - 8, cy + 8, cx + 8, cy + 1, RGB(248, 113, 113), 2);
+      x = r.right + 3;
+    }
+    // 20. Удалить кости (КТ-АГ): стилизованная кость с диагональным штрихом.
+    {
+      const COLORREF icon = frame(g_vol3d.ctBoneRect, 20, x, kBtnW, false);
+      RECT& r = g_vol3d.ctBoneRect;
+      const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+      line(cx - 5, cy - 4, cx + 5, cy + 4, icon, 3);
+      ellipse(cx - 8, cy - 8, cx - 3, cy - 3, CLR_INVALID, icon, 2);
+      ellipse(cx - 8, cy - 3, cx - 3, cy + 2, CLR_INVALID, icon, 2);
+      ellipse(cx + 3, cy - 1, cx + 8, cy + 4, CLR_INVALID, icon, 2);
+      ellipse(cx + 3, cy + 3, cx + 8, cy + 8, CLR_INVALID, icon, 2);
+      line(cx - 8, cy + 7, cx + 8, cy - 7, RGB(248, 113, 113), 2);
+      x = r.right + 3;
+    }
+  } else {
+    g_vol3d.ctTableRect = RECT{};
+    g_vol3d.ctBoneRect = RECT{};
+  }
   // 16. Убрать череп (МРТ): компактная иконка полушарий мозга.
-  if (vol3dIsMrLikeModality()) {
+  if (hasSkullStrip) {
     const bool stripped = g_vol3d.cutMask.baseMaskActive;
     const COLORREF icon = frame(g_vol3d.skullStripRect, 16, x, kBtnW, stripped);
     RECT& r = g_vol3d.skullStripRect;
@@ -470,9 +521,12 @@ void drawVol3dPanel(HDC dc, int width, int height) {
     case 7: right = L"Вид сверху"; break;
     case 8: right = g_vol3d.autoSpin ? L"Остановить автовращение" : L"Автовращение 360°"; break;
     case 9: right = L"Обрезка 3D (бокс)"; break;
-    case 12: right = L"3D-ножницы: ЛКМ — отрезать, ПКМ/Shift — оставить внутри (X)"; break;
-    case 13: right = L"Отменить последний срез (Ctrl+Z)"; break;
+    case 12: right = g_vol3d.scissorKeepInside ? L"3D-ножницы (Оставить внутри): ЛКМ — оставить, Alt/Shift — отрезать, ПКМ — режим (X)" : L"3D-ножницы (Вырезать внутри): ЛКМ — отрезать, Alt/Shift/ПКМ — оставить внутри, ПКМ по кнопке — режим (X)"; break;
+    case 13: right = L"Отменить обрезку (Ctrl+Z)"; break;
+    case 18: right = L"Повторить обрезку (Ctrl+Y)"; break;
     case 14: right = L"Восстановить весь объём"; break;
+    case 19: right = L"Удалить стол КТ"; break;
+    case 20: right = L"Удалить кости (КТ-АГ)"; break;
     case 16: right = g_vol3d.cutMask.baseMaskActive ? L"Показать череп (МРТ)" : L"Убрать череп (МРТ)"; break;
     case 10: right = L"Сброс вида"; break;
     case 17:
@@ -642,11 +696,9 @@ void vol3dApplyLassoCut(HWND window) {
   op.keepInside = g_vol3d.lassoKeepInside;
   g_vol3d.cutMask.pushCut(std::move(op));
 
-  std::string err;
-  uploadVol3dCutMask(err);
-  g_vol3d.status = (g_vol3d.lassoKeepInside ? L"Оставлено внутри · срезов: " : L"Отрезано · срезов: ") +
-                   std::to_wstring(g_vol3d.cutMask.ops.size());
-  g_state.sliceDirty = true;
+  g_vol3d.status = (g_vol3d.lassoKeepInside ? L"Оставлено внутри · шагов: " : L"Вырезано внутри · шагов: ") +
+                   std::to_wstring(g_vol3d.cutMask.undoDepth());
+  vol3dInvalidateAfterCutMaskChange();
 }
 
 bool vol3dPanelHit(int x, int y) {
@@ -672,7 +724,10 @@ int vol3dChromeHitId(int x, int y) {
   if (inside(g_vol3d.clipRect, x, y)) return 9;
   if (inside(g_vol3d.scissorRect, x, y)) return 12;
   if (inside(g_vol3d.cutUndoRect, x, y)) return 13;
+  if (inside(g_vol3d.cutRedoRect, x, y)) return 18;
   if (inside(g_vol3d.cutResetRect, x, y)) return 14;
+  if (inside(g_vol3d.ctTableRect, x, y)) return 19;
+  if (inside(g_vol3d.ctBoneRect, x, y)) return 20;
   if (inside(g_vol3d.skullStripRect, x, y)) return 16;
   if (inside(g_vol3d.resetRect, x, y)) return 10;
   if (g_vol3d.mode == 3 && inside(g_vol3d.qualityRect, x, y)) return 17;
@@ -764,8 +819,17 @@ bool handleVol3dPanelClick(int x, int y) {
     case 13:
       vol3dUndoCut();
       return true;
+    case 18:
+      vol3dRedoCut();
+      return true;
     case 14:
       vol3dClearCuts();
+      return true;
+    case 19:
+      vol3dApplyCtTableRemoval();
+      return true;
+    case 20:
+      vol3dApplyCtBoneRemoval();
       return true;
     case 16: {
       const bool next = !g_vol3d.cutMask.baseMaskActive;
