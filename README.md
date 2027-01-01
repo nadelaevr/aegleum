@@ -7,22 +7,22 @@
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/01-mpr-measurements.png" alt="Multi-phase CT 2x2 MPR and 3D threshold VOI measurements" width="100%">
-      <br><sub>2×2 MPR &amp; 3D VOI measurements</sub>
+      <img src="docs/screenshots/01-multiphase-abdomen.png" alt="Four-phase synchronized abdominal CT in a 2x2 layout" width="100%">
+      <br><sub>4-phase synchronized abdominal CT (2×2)</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/02-3d-cinematic-cta.png" alt="GPU progressive 3D Cinematic Rendering on CT angiography" width="100%">
-      <br><sub>3D Cinematic Rendering (GPU)</sub>
+      <img src="docs/screenshots/02-3d-mpr-chest.png" alt="3D MPR of chest CT in the lung window" width="100%">
+      <br><sub>3D MPR — chest CT, lung window</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/03-3d-lungs-airways.png" alt="3D Volume Rendering — Lungs / Airways preset" width="100%">
-      <br><sub>3D Volume Rendering — Lungs / Airways</sub>
+      <img src="docs/screenshots/03-3d-cinematic-abdomen.png" alt="3D Cinematic Rendering of arterial-phase abdominal CT" width="100%">
+      <br><sub>3D Cinematic Rendering — arterial-phase abdominal CT</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/04-3d-mip.png" alt="3D GPU Maximum Intensity Projection" width="100%">
-      <br><sub>3D MIP (GPU)</sub>
+      <img src="docs/screenshots/04-3d-lungs-airways.png" alt="3D Volume Rendering — Lungs / Airways preset" width="100%">
+      <br><sub>3D Volume Rendering — Lungs / Airways</sub>
     </td>
   </tr>
 </table>
